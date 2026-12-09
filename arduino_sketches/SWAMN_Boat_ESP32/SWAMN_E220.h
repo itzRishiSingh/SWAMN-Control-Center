@@ -1,0 +1,101 @@
+#pragma once
+/*
+  SWAMN_E220.h — Shared EBYTE E220-900T22D Mode / AUX / Register Helper
+  =====================================================================
+  Matches E220-900T22D User Manual v1.0:
+    - Wait for AUX rising edge + >=2ms stabilization on power-on / mode exit (Sec 5.5, 5.6.4, 6.5)
+    - Mode 3 (M0=1, M1=1) register configuration at fixed 9600 8N1 (Sec 7.1, 7.2)
+    - Frequency formula: 850.125 + CH * 1 MHz (CH = 0..80, factory default 0x17 = 873.125 MHz)
+  Keep byte-identical in both SWAMN_Boat_ESP32/ and SWAMN_Remote_ESP32/.
+*/
+
+#include <Arduino.h>
+
+static bool swamnLoraAuxSeenHigh = false;
+
+static inline bool swamnWaitLoraAuxHigh(uint8_t auxPin, uint32_t timeoutMs) {
+  uint32_t t0 = millis();
+  while (digitalRead(auxPin) == LOW) {
+    if (millis() - t0 >= timeoutMs) return false;
+    delay(1);
+  }
+  swamnLoraAuxSeenHigh = true;
+  delay(3); // Datasheet Table 5-1 #3: new mode requires >=2ms after AUX rising edge
+  return true;
+}
+
+static inline void swamnInitE220Module(uint8_t rxPin, uint8_t txPin, uint8_t auxPin,
+                                       uint8_t m0Pin, uint8_t m1Pin, uint32_t baud,
+                                       bool autoConfig, uint8_t channel,
+                                       uint8_t airRateBits, uint8_t powerBits) {
+  pinMode(auxPin, INPUT);
+  pinMode(rxPin, INPUT_PULLUP);
+  pinMode(m0Pin, OUTPUT);
+  pinMode(m1Pin, OUTPUT);
+
+  Serial2.setRxBufferSize(512);
+  Serial2.begin(baud, SERIAL_8N1, rxPin, txPin);
+
+  if (autoConfig) {
+    // Section 7.1: Mode 3 (M1=1, M0=1) only supports 9600 8N1
+    if (baud != 9600) {
+      Serial2.updateBaudRate(9600);
+    }
+    digitalWrite(m0Pin, HIGH);
+    digitalWrite(m1Pin, HIGH);
+    swamnWaitLoraAuxHigh(auxPin, 500);
+    delay(15);
+    while (Serial2.available() > 0) Serial2.read();
+
+    uint8_t safeCh = (channel <= 80) ? channel : 16;
+    uint8_t cmd[9] = {
+      0xC0, 0x00, 0x06,                            // Write permanent registers 00H..05H
+      0x00, 0x00,                                  // ADDH=0x00, ADDL=0x00
+      (uint8_t)(0x60 | (airRateBits & 0x07)),      // REG0: 9600 8N1 + chosen air rate
+      (uint8_t)(powerBits & 0x03),                 // REG1: 200B sub-packet, TX power bits
+      safeCh,                                      // REG2: CH (850.125 + CH * 1 MHz)
+      0x00                                         // REG3: Transparent mode, RSSI/LBT off
+    };
+    Serial2.write(cmd, sizeof(cmd));
+    Serial2.flush();
+
+    uint8_t resp[9] = {0};
+    uint8_t rIdx = 0;
+    uint32_t t0 = millis();
+    while ((millis() - t0) < 300 && rIdx < sizeof(resp)) {
+      if (Serial2.available() > 0) resp[rIdx++] = (uint8_t)Serial2.read();
+      else delay(1);
+    }
+    if (rIdx >= 9 && resp[0] == 0xC1 && resp[1] == 0x00 && resp[2] == 0x06) {
+      Serial.printf("[RADIO] E220 configured -> CH=%u (%.3f MHz), REG0=0x%02X, REG1=0x%02X\n",
+                    safeCh, 850.125f + (float)safeCh, resp[5], resp[6]);
+    } else {
+      Serial.printf("[RADIO] WARN: E220 Mode 3 config got %u bytes (check wiring/power).\n", rIdx);
+    }
+    if (baud != 9600) {
+      Serial2.updateBaudRate(baud);
+    }
+  }
+
+  // Enter Normal Transmission Mode 0 (M0=0, M1=0) and wait for AUX rising edge (Sec 5.5 & 6.5)
+  digitalWrite(m0Pin, LOW);
+  digitalWrite(m1Pin, LOW);
+  bool auxReady = swamnWaitLoraAuxHigh(auxPin, 600);
+  if (!auxReady) {
+    Serial.println("[RADIO] WARN: E220 AUX stayed LOW (normal if module not wired yet).");
+  }
+  while (Serial2.available() > 0) Serial2.read();
+  Serial.printf("[RADIO] EBYTE E220-900T22D ready on Serial2 (%lu baud).\n", (unsigned long)baud);
+}
+
+static inline bool swamnLoraSendRaw(uint8_t auxPin, const uint8_t *buf, size_t len) {
+  if (digitalRead(auxPin) == HIGH) {
+    swamnLoraAuxSeenHigh = true;
+  } else if (swamnLoraAuxSeenHigh) {
+    uint32_t t0 = millis();
+    while (digitalRead(auxPin) == LOW && (millis() - t0) < 40) {
+      delay(1);
+    }
+  }
+  return Serial2.write(buf, len) == len;
+}

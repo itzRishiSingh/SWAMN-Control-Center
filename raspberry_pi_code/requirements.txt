@@ -1,0 +1,10 @@
+flask>=2.3.0
+flask-cors
+requests>=2.31.0
+pynmea2>=1.19.0
+smbus2>=0.4.3
+pyserial>=3.5
+rpi-lgpio>=0.6      # Pi 5 compatible drop-in for RPi.GPIO (Pi 4 also works)
+spidev>=3.6         # Hardware SPI for 7-pin SPI OLED
+opencv-python-headless>=4.8.0
+Pillow>=10.0.0

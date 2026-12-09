@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# PyInstaller build outputs & release archives
+pc_controller/build/
+pc_controller/dist/
+pc_controller/*.zip
+pc_controller/Output/
+
+# Local runtime captures, logs & training artifacts
+pc_controller/captures/
+pc_controller/dataset/
+pc_controller/dataset_split/
+pc_controller/runs/
+pc_controller/New folder/
+*.log
