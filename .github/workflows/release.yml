@@ -29,7 +29,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install PyQt5 PyQtWebEngine pillow requests pyinstaller
+          pip install PyQt5 PyQtWebEngine pillow requests folium pyinstaller
 
       - name: Build standalone app & portable ZIP
         shell: powershell
