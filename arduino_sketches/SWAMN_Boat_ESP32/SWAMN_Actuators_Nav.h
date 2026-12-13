@@ -47,6 +47,7 @@ struct SimplePid {
 
   float compute(float err, float dtSec) {
     if (dtSec <= 0.001f) dtSec = 0.25f;
+    else if (dtSec > 1.0f) dtSec = 1.0f;
     integral += err * dtSec;
     if (integral >  intLimit) integral =  intLimit;
     if (integral < -intLimit) integral = -intLimit;
@@ -100,6 +101,7 @@ public:
   double anchorLat    = 0.0;
   double anchorLon    = 0.0;
   float  loiterRadM   = 2.0f;
+  bool   loiterHolding = false;
 
   bool   fenceActive  = false;
   bool   fenceBreach  = false;
@@ -110,8 +112,9 @@ public:
 
   // Waypoint Mission
   NavWaypoint waypoints[MAX_WAYPOINTS];
-  uint8_t wpTotal = 0;
-  uint8_t wpIndex = 0;
+  uint8_t  wpTotal = 0;
+  uint8_t  wpIndex = 0;
+  uint32_t wpMask  = 0;
 
   void begin() {
     // 1. Safe-boot motor enables LOW first
@@ -137,6 +140,8 @@ public:
     lastLinkRxMs  = now;
     lastDriveMs   = now;
     lastUserCmdMs = now;
+    lastSlewMs    = now;
+    lastNavMs     = now;
   }
 
   void markLinkAlive() {
@@ -165,19 +170,19 @@ public:
       emergencyStop();
       return;
     }
-    estopLatched = false;
-    if (left != 0 || right != 0) {
-      markUserCmd(true);
-      if (navMode != NAV_MANUAL) {
-        navMode = NAV_MANUAL;
-        fsInfoDirty = true;
-        Serial.println("[NAV] Manual stick override -> autonomous cancelled.");
-      }
-    }
     if (left == 0 && right == 0) {
-      leftTarget  = 0.0f;
-      rightTarget = 0.0f;
+      if (navMode == NAV_MANUAL) {
+        leftTarget  = 0.0f;
+        rightTarget = 0.0f;
+      }
       return;
+    }
+    estopLatched = false;
+    markUserCmd(true);
+    if (navMode != NAV_MANUAL) {
+      navMode = NAV_MANUAL;
+      fsInfoDirty = true;
+      Serial.println("[NAV] Manual stick override -> autonomous cancelled.");
     }
     float l = constrain((float)left,  -100.0f, 100.0f);
     float r = constrain((float)right, -100.0f, 100.0f);
@@ -230,10 +235,11 @@ public:
   bool startLoiter(double lat, double lon, float radiusM) {
     if (fabs(lat) < 0.0001 && fabs(lon) < 0.0001) return false;
     estopLatched = false;
-    anchorLat    = lat;
-    anchorLon    = lon;
-    loiterRadM   = fmaxf(1.0f, radiusM);
-    navMode      = NAV_LOITER;
+    anchorLat     = lat;
+    anchorLon     = lon;
+    loiterRadM    = fmaxf(1.0f, radiusM);
+    loiterHolding = false;
+    navMode       = NAV_LOITER;
     navPid       = {0.8f, 0.003f, 0.10f, 45.0f, 300.0f};
     navPid.reset();
     fsInfoDirty  = true;
@@ -322,6 +328,7 @@ public:
   void clearWaypoints() {
     wpTotal = 0;
     wpIndex = 0;
+    wpMask  = 0;
     if (navMode == NAV_MISSION) {
       navMode = NAV_MANUAL;
       leftTarget = rightTarget = 0.0f;
@@ -331,14 +338,24 @@ public:
 
   bool setWaypoint(uint8_t idx, uint8_t total, double lat, double lon) {
     if (idx >= MAX_WAYPOINTS || total > MAX_WAYPOINTS) return false;
+    if (total > 0 && idx >= total) return false;
+    if (!isfinite(lat) || !isfinite(lon) || fabs(lat) > 90.0 || fabs(lon) > 180.0) return false;
+    if (fabs(lat) < 0.0001 && fabs(lon) < 0.0001) return false;
     waypoints[idx] = { lat, lon };
+    wpMask |= (1UL << idx);
     if (total > 0) wpTotal = total;
     else if (idx + 1 > wpTotal) wpTotal = idx + 1;
     return true;
   }
 
   bool startMission() {
-    if (wpTotal == 0) return false;
+    if (wpTotal == 0 || wpTotal > MAX_WAYPOINTS) return false;
+    uint32_t expectedMask = (wpTotal == 32) ? 0xFFFFFFFFUL : ((1UL << wpTotal) - 1UL);
+    if ((wpMask & expectedMask) != expectedMask) {
+      Serial.printf("[MISSION] Incomplete waypoints (mask=0x%08lX expected=0x%08lX).\n",
+                    (unsigned long)wpMask, (unsigned long)expectedMask);
+      return false;
+    }
     estopLatched = false;
     wpIndex      = 0;
     navMode      = NAV_MISSION;
@@ -586,21 +603,25 @@ private:
     double curLon = (fabs(sensors.smoothLon) > 0.0001) ? sensors.smoothLon : sensors.lon;
     lastFenceDistM = (float)SwamnGeo::haversineM(curLat, curLon, fenceLat, fenceLon);
     if (lastFenceDistM > fenceRadM) {
+      bool wasBreach = fenceBreach;
       fenceBreach = true;
       if (estopLatched) {
         navMode = NAV_MANUAL;
         leftTarget = rightTarget = 0.0f;
       } else if (navMode != NAV_RTH) {
-        Serial.printf("[FENCE] Breach (%.1fm > %.1fm)!\n", lastFenceDistM, fenceRadM);
+        if (!wasBreach) {
+          Serial.printf("[FENCE] Breach (%.1fm > %.1fm)!\n", lastFenceDistM, fenceRadM);
+        }
         if (homeSet) {
           startRth(FS_REASON_GEOFENCE);
-        } else {
+        } else if (!wasBreach || navMode != NAV_MANUAL) {
+          // Stop autonomous mode or initial manual breach once; allow manual recovery steering inward
           navMode = NAV_MANUAL;
           leftTarget = rightTarget = 0.0f;
           setFsReason(FS_REASON_GEOFENCE);
         }
       }
-    } else {
+    } else if (lastFenceDistM <= fmaxf(0.0f, fenceRadM - 2.0f)) {
       fenceBreach = false;
     }
   }
@@ -612,15 +633,20 @@ private:
         leftTarget = rightTarget = 0.0f;
         return;
       }
-      float spin = navPid.compute(err, dtSec);
       if (fabsf(err) > 75.0f) {
-        spin = (err > 0.0f) ? 35.0f : -35.0f;
+        navPid.reset();
+        float spin = (err > 0.0f) ? 35.0f : -35.0f;
+        leftTarget  =  spin;
+        rightTarget = -spin;
+        return;
       }
+      float spin = navPid.compute(err, dtSec);
       leftTarget  = constrain(spin, -100.0f, 100.0f);
       rightTarget = constrain(-spin, -100.0f, 100.0f);
       return;
     }
     if (fabsf(err) > 75.0f) {
+      navPid.reset();
       float spin = (err > 0.0f) ? baseSpeed : -baseSpeed;
       leftTarget  =  spin;
       rightTarget = -spin;
@@ -658,11 +684,13 @@ private:
     if (navMode == NAV_MANUAL || estopLatched) return;
 
     float curHdg = sensors.fusedHeadingDeg;
+    bool headingUsable = isfinite(curHdg) &&
+                         (sensors.compassOk || sensors.speedKmph > 1.2f);
 
     if (navMode == NAV_HDG_HOLD || navMode == NAV_CRUISE) {
       bool gpsLossHold = (fsCfg.flags & FS_FLAG_GPS_LOSS_HOLD) &&
                          (sensors.fixesAccepted > 0) && !sensors.isFixValid();
-      if (gpsLossHold || (!sensors.compassOk && !sensors.isFixValid())) {
+      if (gpsLossHold || (!sensors.compassOk && !sensors.isFixValid()) || !headingUsable) {
         leftTarget = rightTarget = 0.0f;
         if (gpsLossHold) setFsReason(FS_REASON_GPS_LOSS);
         return;
@@ -683,6 +711,11 @@ private:
       setFsReason(FS_REASON_NONE);
     }
 
+    if (!headingUsable) {
+      leftTarget = rightTarget = 0.0f;
+      return;
+    }
+
     double curLat = (fabs(sensors.smoothLat) > 0.0001) ? sensors.smoothLat : sensors.lat;
     double curLon = (fabs(sensors.smoothLon) > 0.0001) ? sensors.smoothLon : sensors.lon;
 
@@ -701,11 +734,24 @@ private:
     }
     else if (navMode == NAV_LOITER) {
       double drift = SwamnGeo::haversineM(curLat, curLon, anchorLat, anchorLon);
-      if (drift <= loiterRadM) {
-        leftTarget = rightTarget = 0.0f;
-      } else {
-        float base = constrain((float)drift * 4.0f, 15.0f, 40.0f);
-        steerToward(curLat, curLon, curHdg, anchorLat, anchorLon, base, dtSec);
+      float holdExitM  = loiterRadM;
+      float holdEnterM = fmaxf(0.5f, loiterRadM * 0.65f);
+      if (loiterHolding) {
+        if (drift > holdExitM) {
+          loiterHolding = false;
+        } else {
+          leftTarget = rightTarget = 0.0f;
+        }
+      }
+      if (!loiterHolding) {
+        if (drift <= holdEnterM) {
+          loiterHolding = true;
+          navPid.reset();
+          leftTarget = rightTarget = 0.0f;
+        } else {
+          float base = constrain((float)drift * 4.0f, 15.0f, 40.0f);
+          steerToward(curLat, curLon, curHdg, anchorLat, anchorLon, base, dtSec);
+        }
       }
     }
     else if (navMode == NAV_ORBIT) {
@@ -732,7 +778,11 @@ private:
       if (dist <= ARRIVAL_RADIUS_M) {
         Serial.printf("[MISSION] Waypoint %u/%u reached.\n", wpIndex + 1, wpTotal);
         wpIndex++;
+        navPid.reset();
         if (wpIndex >= wpTotal) {
+          if ((fsCfg.flags & FS_FLAG_MISSION_LOOP) && wpTotal == 1) {
+            leftTarget = rightTarget = 0.0f;
+          }
           finishMission();
         }
         return;

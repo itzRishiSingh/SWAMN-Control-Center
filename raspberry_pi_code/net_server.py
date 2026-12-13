@@ -3,6 +3,7 @@ Flask HTTP server that replicates the SWAMN_Net_ESP32 Arduino sketch on a Raspbe
 Controls 2x Continuous Rotation Servos for winch operations.
 Uses lgpio directly for Raspberry Pi 5 compatibility.
 """
+import math
 import time
 import threading
 import argparse
@@ -172,19 +173,24 @@ def extension_tracker_thread() -> None:
         with state_lock:
             phase      = current_phase
             us1        = s1_us
+            us2        = s2_us
             state_name = current_state
 
         if phase != "running":
             continue
 
-        # Raw speed from S1 pulse width (-100..+100 %)
-        eff_speed = (us1 - 1500) / 500.0 * 100.0
-
-        # For named commands, override sign to reflect physical direction
+        # Compute effective signed speed from active winch servo(s)
+        d1 = us1 - STOP_US
+        d2 = us2 - STOP_US
         if state_name in ("contract", "contract1", "contract2"):
-            eff_speed = -abs(eff_speed)
+            eff_speed = -max(abs(d1), abs(d2)) / 500.0 * 100.0
         elif state_name in ("expand", "expand1", "expand2"):
-            eff_speed = abs(eff_speed)
+            eff_speed = max(abs(d1), abs(d2)) / 500.0 * 100.0
+        elif abs(d1) >= 10:
+            eff_speed = (d1 / 500.0) * 100.0
+        else:
+            # S2 is mirrored relative to S1
+            eff_speed = (-d2 / 500.0) * 100.0
 
         # mm moved in this 0.1 s tick
         delta = (eff_speed / 100.0) * _calib_mm_per_sec * 0.1
@@ -248,6 +254,8 @@ def net_speed():
     try:
         s1_speed = float(request.args.get("s1", 0))
         s2_speed = float(request.args.get("s2", 0))
+        if not (math.isfinite(s1_speed) and math.isfinite(s2_speed)):
+            raise ValueError("non-finite")
     except (TypeError, ValueError):
         return jsonify({"error": "s1 and s2 must be numeric (-100..100)"}), 400
 
@@ -285,6 +293,8 @@ def net_s1():
 
     try:
         speed = float(request.args.get("speed", 0))
+        if not math.isfinite(speed):
+            raise ValueError("non-finite")
     except (TypeError, ValueError):
         return jsonify({"error": "speed must be numeric (-100..100)"}), 400
 
@@ -292,7 +302,8 @@ def net_s1():
     us    = speed_to_us(speed)
 
     with state_lock:
-        set_servos(us, s2_us)          # preserve current s2
+        cur_s2 = s2_us
+        set_servos(us, cur_s2)         # preserve current s2
         current_state  = "manual_speed"
         current_phase  = "running"
         run_start_time = time.time()
@@ -302,7 +313,7 @@ def net_s1():
         "status":   "ok",
         "s1_speed": speed,
         "s1_us":    us,
-        "s2_us":    s2_us,
+        "s2_us":    cur_s2,
     })
 
 
@@ -318,6 +329,8 @@ def net_s2():
 
     try:
         speed = float(request.args.get("speed", 0))
+        if not math.isfinite(speed):
+            raise ValueError("non-finite")
     except (TypeError, ValueError):
         return jsonify({"error": "speed must be numeric (-100..100)"}), 400
 
@@ -325,7 +338,8 @@ def net_s2():
     us    = speed_to_us(speed)
 
     with state_lock:
-        set_servos(s1_us, us)          # preserve current s1
+        cur_s1 = s1_us
+        set_servos(cur_s1, us)         # preserve current s1
         current_state  = "manual_speed"
         current_phase  = "running"
         run_start_time = time.time()
@@ -334,7 +348,7 @@ def net_s2():
     return jsonify({
         "status":   "ok",
         "s2_speed": speed,
-        "s1_us":    s1_us,
+        "s1_us":    cur_s1,
         "s2_us":    us,
     })
 
@@ -364,6 +378,8 @@ def net_calibrate():
 
     try:
         mps = float(request.args.get("mm_per_sec", _calib_mm_per_sec))
+        if not math.isfinite(mps):
+            raise ValueError("non-finite")
     except (TypeError, ValueError):
         return jsonify({"error": "mm_per_sec must be numeric"}), 400
 

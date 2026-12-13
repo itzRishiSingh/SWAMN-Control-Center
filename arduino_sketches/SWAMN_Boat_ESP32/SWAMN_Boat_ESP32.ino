@@ -36,6 +36,7 @@ uint16_t boatTxSeq      = 1;
 
 uint32_t lastRxAnyMs     = 0;
 uint32_t lastTelemetryMs = 0;
+uint32_t lastAnyTxMs     = 0;
 uint32_t lastCalSendMs   = 0;
 uint32_t lastFsInfoMs    = 0;
 uint32_t lastLedMs       = 0;
@@ -107,7 +108,9 @@ bool radioSendRaw(const uint8_t *buf, size_t len) {
 void sendPacket(uint8_t type, const void *payload, uint8_t len) {
   uint8_t frame[SWAMN_MAX_FRAME];
   size_t flen = swamnBuildFrame(frame, sizeof(frame), type, boatSessionId, boatTxSeq++, payload, len);
-  if (flen > 0) radioSendRaw(frame, flen);
+  if (flen > 0 && radioSendRaw(frame, flen)) {
+    lastAnyTxMs = millis();
+  }
 }
 
 void sendAck(uint16_t ackSeq, uint8_t ackType, uint8_t status, int32_t value) {
@@ -285,6 +288,7 @@ void handleParsedPacket() {
 
       switch (m.mode) {
         case MODE_CMD_MANUAL:
+          boat.estopLatched = false;
           boat.navMode = NAV_MANUAL;
           boat.leftTarget = boat.rightTarget = 0.0f;
           boat.fsInfoDirty = true;
@@ -322,8 +326,10 @@ void handleParsedPacket() {
           sendHomeInfo();
           break;
         case MODE_CMD_FENCE_SET: {
-          double fLat = (fabs(mLat) > 0.0001) ? mLat : (boat.homeSet ? boat.homeLat : sensors.smoothLat);
-          double fLon = (fabs(mLon) > 0.0001) ? mLon : (boat.homeSet ? boat.homeLon : sensors.smoothLon);
+          double curLat = sensors.isFixValid() ? ((fabs(sensors.smoothLat) > 0.0001) ? sensors.smoothLat : sensors.lat) : 0.0;
+          double curLon = sensors.isFixValid() ? ((fabs(sensors.smoothLon) > 0.0001) ? sensors.smoothLon : sensors.lon) : 0.0;
+          double fLat = (fabs(mLat) > 0.0001) ? mLat : (boat.homeSet ? boat.homeLat : curLat);
+          double fLon = (fabs(mLon) > 0.0001) ? mLon : (boat.homeSet ? boat.homeLon : curLon);
           if (fabs(fLat) > 0.0001 || fabs(fLon) > 0.0001) {
             boat.setGeofence(true, fLat, fLon, (m.param_m > 0) ? (float)m.param_m : 60.0f);
           } else {
@@ -568,7 +574,7 @@ void loop() {
   if (loraIdle && (now - lastTelemetryMs >= tlmInterval) && (now - lastRxAnyMs >= rxQuietMs)) {
     lastTelemetryMs = now;
     sendTelemetry();
-  } else if (loraIdle && (now - lastRxAnyMs >= rxQuietMs) && (now - lastTelemetryMs >= tlmGapMs)) {
+  } else if (loraIdle && (now - lastRxAnyMs >= rxQuietMs) && (now - lastTelemetryMs >= tlmGapMs) && (now - lastAnyTxMs >= tlmGapMs)) {
     // Secondary status frames share quiet gaps without starving primary telemetry
     if (sensors.calSpinActive && (now - lastCalSendMs >= 500)) {
       lastCalSendMs = now;

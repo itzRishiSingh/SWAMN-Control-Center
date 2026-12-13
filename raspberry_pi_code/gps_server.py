@@ -44,6 +44,7 @@ except ImportError:
         dlam  = math.radians(lon2 - lon1)
         a = (math.sin(dphi / 2) ** 2
              + math.cos(phi1) * math.cos(phi2) * math.sin(dlam / 2) ** 2)
+        a = max(0.0, min(1.0, a))
         return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
@@ -76,8 +77,10 @@ QMC_CONTROL_1 = 0x09
 QMC_CONTROL_2 = 0x0A
 QMC_SET_RESET = 0x0B
 
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
 # Compass Calibration & Persistent Storage
-COMPASS_CALIB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'compass_calib.json')
+COMPASS_CALIB_FILE = os.environ.get('SWAMN_COMPASS_CALIB_FILE') or os.path.join(APP_DIR, 'compass_calib.json')
 MAG_DECLINATION    = -0.3  # degrees
 
 _compass_calib_lock = threading.RLock()
@@ -125,7 +128,7 @@ def save_compass_calibration():
     except Exception as e:
         logger.error(f"Error saving compass calibration: {e}")
 
-PATH_JSON_FILE = 'path.json'
+PATH_JSON_FILE = os.environ.get('SWAMN_PATH_FILE') or os.path.join(APP_DIR, 'path.json')
 
 # Accuracy quality gates (M10 GPS, 1.5 m CEP)
 HDOP_MAX         = 2.5    # reject fix if HDOP > 2.5  (~3.5 m position error)
@@ -143,6 +146,11 @@ logger = logging.getLogger('gps_server')
 logging.getLogger('werkzeug').setLevel(logging.ERROR)
 
 app = Flask(__name__)
+
+
+@app.after_request
+def _cors_after_request(response):
+    return add_cors_headers(response)
 
 # ---------------------------------------------------------------------------
 # EKF globals
@@ -220,58 +228,65 @@ class GPSState:
     # ------------------------------------------------------------------
     def update_gps(self, fix, lat, lon, speed, course, sats, hdop):
         with self.lock:
-            self.fix = fix
             if sats > 0:
                 self.sats = sats
             if hdop > 0:
                 self.hdop = hdop
-            if fix:
-                # Gate 1: HDOP quality check
-                if hdop > HDOP_MAX and hdop > 0:
-                    self.fixes_rejected += 1
-                    logger.debug(f'Fix rejected: HDOP {hdop:.1f} > {HDOP_MAX}')
-                    return
-                # Gate 2: Minimum satellite count
-                if sats < SATS_MIN and sats > 0:
-                    self.fixes_rejected += 1
-                    logger.debug(f'Fix rejected: sats {sats} < {SATS_MIN}')
-                    return
-                # Gate 3: Outlier / position jump check
-                if self.last_good_lat is not None:
-                    dist = _haversine(self.last_good_lat, self.last_good_lon, lat, lon)
-                    if dist > OUTLIER_MAX_M:
-                        self.fixes_rejected += 1
-                        logger.warning(f'Fix rejected: outlier jump {dist:.1f} m')
-                        return
-                # Fix accepted
-                self.fixes_accepted    += 1
-                self.lat                = lat
-                self.lon                = lon
-                self.speed_kmph         = speed
-                self.gps_course_deg     = course
-                self.sats               = sats
-                self.hdop               = hdop
-                self.last_fix_time      = time.time()
-                self.last_good_lat      = lat
-                self.last_good_lon      = lon
-                # Live accuracy estimate: CEP * HDOP (conservative)
-                self.accuracy_est_m = round(M10_CEP * max(hdop, 1.0), 2)
+            if not fix:
+                self.fix = False
+                return
 
-                if self.recording:
-                    # Multi-sample averaging: write centroid of RECORD_AVG_N fixes
-                    # Reduces jitter by sqrt(N) ~= 1.7x for N=3
-                    self._record_buf.append((lat, lon))
-                    if len(self._record_buf) >= RECORD_AVG_N:
-                        avg_lat = sum(p[0] for p in self._record_buf) / len(self._record_buf)
-                        avg_lon = sum(p[1] for p in self._record_buf) / len(self._record_buf)
-                        self._record_buf.clear()
-                        self.path_points.append({
-                            'lat': round(avg_lat, 8),
-                            'lon': round(avg_lon, 8),
-                            'ms':  int(time.time() * 1000),
-                        })
-                        if len(self.path_points) % 5 == 0:
-                            self._save_path()
+            # Gate 1: HDOP quality check
+            if hdop > HDOP_MAX and hdop > 0:
+                self.fixes_rejected += 1
+                logger.debug(f'Fix rejected: HDOP {hdop:.1f} > {HDOP_MAX}')
+                return
+            # Gate 2: Minimum satellite count
+            if sats < SATS_MIN and sats > 0:
+                self.fixes_rejected += 1
+                logger.debug(f'Fix rejected: sats {sats} < {SATS_MIN}')
+                return
+            # Gate 3: Outlier / position jump check (bypassed after >10s outage so GPS can recover)
+            now = time.time()
+            dt_since_good = (now - self.last_fix_time) if self.last_fix_time > 0 else 999.0
+            if self.last_good_lat is not None and dt_since_good < 10.0:
+                dist = _haversine(self.last_good_lat, self.last_good_lon, lat, lon)
+                max_jump = max(OUTLIER_MAX_M, dt_since_good * 15.0)
+                if dist > max_jump:
+                    self.fixes_rejected += 1
+                    logger.warning(f'Fix rejected: outlier jump {dist:.1f} m')
+                    return
+
+            # Fix accepted
+            self.fix                = True
+            self.fixes_accepted    += 1
+            self.lat                = lat
+            self.lon                = lon
+            self.speed_kmph         = speed
+            self.gps_course_deg     = course
+            self.sats               = sats
+            self.hdop               = hdop
+            self.last_fix_time      = now
+            self.last_good_lat      = lat
+            self.last_good_lon      = lon
+            # Live accuracy estimate: CEP * HDOP (conservative)
+            self.accuracy_est_m = round(M10_CEP * max(hdop, 1.0), 2)
+
+            if self.recording:
+                # Multi-sample averaging: write centroid of RECORD_AVG_N fixes
+                # Reduces jitter by sqrt(N) ~= 1.7x for N=3
+                self._record_buf.append((lat, lon))
+                if len(self._record_buf) >= RECORD_AVG_N:
+                    avg_lat = sum(p[0] for p in self._record_buf) / len(self._record_buf)
+                    avg_lon = sum(p[1] for p in self._record_buf) / len(self._record_buf)
+                    self._record_buf.clear()
+                    self.path_points.append({
+                        'lat': round(avg_lat, 8),
+                        'lon': round(avg_lon, 8),
+                        'ms':  int(now * 1000),
+                    })
+                    if len(self.path_points) % 5 == 0:
+                        self._save_path()
 
     def update_compass(self, ok, heading, rx, ry, rz):
         with self.lock:
@@ -309,17 +324,28 @@ class GPSState:
         with self.lock:
             if clear:
                 self.path_points = []
+                self._record_buf.clear()
             self.recording = True
             self._save_path()
 
     def stop_recording(self):
         with self.lock:
+            if self._record_buf:
+                avg_lat = sum(p[0] for p in self._record_buf) / len(self._record_buf)
+                avg_lon = sum(p[1] for p in self._record_buf) / len(self._record_buf)
+                self._record_buf.clear()
+                self.path_points.append({
+                    'lat': round(avg_lat, 8),
+                    'lon': round(avg_lon, 8),
+                    'ms':  int(time.time() * 1000),
+                })
             self.recording = False
             self._save_path()
 
     def clear_path(self):
         with self.lock:
             self.path_points = []
+            self._record_buf.clear()
             self._save_path()
 
     def _save_path(self):
@@ -381,7 +407,9 @@ def get_fused_heading(st: GPSState) -> float:
     the 0°/360° north boundary is handled correctly (no 'south' glitch).
     Otherwise fall back to pure compass heading.
     """
-    if st.speed_kmph > 0.5 and st.gps_course_deg > 0:
+    if st.is_fix_valid() and st.speed_kmph > 0.5:
+        if not st.compass_ok:
+            return st.gps_course_deg % 360.0
         # Weights: 60% GPS course, 40% compass
         r1, r2 = math.radians(st.gps_course_deg), math.radians(st.heading_deg)
         sin_avg = 0.6 * math.sin(r1) + 0.4 * math.sin(r2)
@@ -424,10 +452,10 @@ def configure_ubx_m10(ser):
         valset_payload = bytes([0x00, 0x01, 0x00, 0x00])
         valset_payload += struct.pack('<IB', 0x10740002, 1)  # CFG-UART1OUTPROT-NMEA = 1
         valset_payload += struct.pack('<IB', 0x10740001, 1)  # CFG-UART1OUTPROT-UBX = 1
-        valset_payload += struct.pack('<IB', 0x209100ab, 1)  # CFG-MSGOUT-NMEA_ID_RMC_UART1 = 1
-        valset_payload += struct.pack('<IB', 0x209100ba, 1)  # CFG-MSGOUT-NMEA_ID_GGA_UART1 = 1
-        valset_payload += struct.pack('<IB', 0x209100bf, 1)  # CFG-MSGOUT-NMEA_ID_GSA_UART1 = 1
-        valset_payload += struct.pack('<IB', 0x209100b0, 1)  # CFG-MSGOUT-NMEA_ID_VTG_UART1 = 1
+        valset_payload += struct.pack('<IB', 0x209100ac, 1)  # CFG-MSGOUT-NMEA_ID_RMC_UART1 = 1
+        valset_payload += struct.pack('<IB', 0x209100bb, 1)  # CFG-MSGOUT-NMEA_ID_GGA_UART1 = 1
+        valset_payload += struct.pack('<IB', 0x209100c0, 1)  # CFG-MSGOUT-NMEA_ID_GSA_UART1 = 1
+        valset_payload += struct.pack('<IB', 0x209100b1, 1)  # CFG-MSGOUT-NMEA_ID_VTG_UART1 = 1
         ser.write(build_ubx_packet(0x06, 0x8A, valset_payload))
         time.sleep(0.05)
 
@@ -920,11 +948,12 @@ def api_status():
         with _wp_lock:
             wq = len(_waypoints)
         data = {
+            'device':            'gps_server',
             'fix':               is_valid_fix,
             'lat':               state.lat if is_valid_fix else 0.0,
             'lon':               state.lon if is_valid_fix else 0.0,
-            'smooth_lat':        state.smooth_lat,
-            'smooth_lon':        state.smooth_lon,
+            'smooth_lat':        state.smooth_lat if is_valid_fix else 0.0,
+            'smooth_lon':        state.smooth_lon if is_valid_fix else 0.0,
             'fused_heading_deg': state.fused_heading_deg,
             'sats':              state.sats,
             'hdop':              state.hdop,
@@ -1050,7 +1079,10 @@ def api_compass_calibrate():
 
     elif cmd == 'align':
         try:
-            target = float(request.args.get('target', 0.0)) % 360.0
+            raw_target = float(request.args.get('target', 0.0))
+            if not math.isfinite(raw_target):
+                raise ValueError('target must be finite')
+            target = raw_target % 360.0
         except ValueError as e:
             resp = jsonify({'status': 'error', 'message': f'Invalid target angle: {e}'})
             resp.status_code = 400
@@ -1097,6 +1129,8 @@ def api_compass_calibrate():
     elif cmd == 'offset':
         try:
             deg = float(request.args['deg'])
+            if not math.isfinite(deg):
+                raise ValueError('deg must be finite')
             wrapped = round(((deg + 180.0) % 360.0) - 180.0, 2)
         except (KeyError, ValueError) as e:
             resp = jsonify({'status': 'error', 'message': f'Pass ?deg=<angle>: {e}'})
@@ -1142,7 +1176,10 @@ def api_compass_calibrate():
 
     elif cmd == 'declination':
         try:
-            dec = round(float(request.args['deg']), 2)
+            raw_dec = float(request.args['deg'])
+            if not math.isfinite(raw_dec):
+                raise ValueError('deg must be finite')
+            dec = round(raw_dec, 2)
         except (KeyError, ValueError) as e:
             resp = jsonify({'status': 'error', 'message': f'Pass ?deg=<declination>: {e}'})
             resp.status_code = 400
@@ -1213,7 +1250,10 @@ def api_record_start():
     """Start path recording. Pass ?clear=1 to wipe existing points first."""
     clear = request.args.get('clear', '0') == '1'
     state.start_recording(clear=clear)
-    resp = jsonify({'status': 'ok', 'recording': True})
+    with state.lock:
+        fix = state.is_fix_valid()
+        pts = len(state.path_points)
+    resp = jsonify({'status': 'ok', 'recording': True, 'fix': fix, 'path_points': pts})
     return add_cors_headers(resp)
 
 
@@ -1221,7 +1261,10 @@ def api_record_start():
 def api_record_stop():
     """Stop path recording and persist to disk."""
     state.stop_recording()
-    resp = jsonify({'status': 'ok', 'recording': False})
+    with state.lock:
+        fix = state.is_fix_valid()
+        pts = len(state.path_points)
+    resp = jsonify({'status': 'ok', 'recording': False, 'fix': fix, 'path_points': pts})
     return add_cors_headers(resp)
 
 
@@ -1256,15 +1299,17 @@ def api_gps_smooth():
         with _wp_lock:
             wq = len(_waypoints)
         data = {
+            'device':            'gps_server',
             'fix':               is_valid_fix,
             'lat':               state.lat if is_valid_fix else 0.0,
             'lon':               state.lon if is_valid_fix else 0.0,
-            'smooth_lat':        state.smooth_lat,
-            'smooth_lon':        state.smooth_lon,
+            'smooth_lat':        state.smooth_lat if is_valid_fix else 0.0,
+            'smooth_lon':        state.smooth_lon if is_valid_fix else 0.0,
             'fused_heading_deg': state.fused_heading_deg,
             'speed_kmph':        state.speed_kmph,
             'sats':              state.sats,
             'hdop':              state.hdop,
+            'age_ms':            state.get_fix_age_ms(),
             'compass_ok':        state.compass_ok,
             'heading_deg':       state.heading_deg,
             'heading_cardinal':  state.heading_cardinal,
@@ -1324,21 +1369,32 @@ def api_waypoints_set():
     """
     Replace the waypoint queue.
 
-    Body: JSON array of objects with 'lat' and 'lon' fields.
+    Body: JSON array of {'lat', 'lon'} objects, or {'points': [...]} / {'waypoints': [...]}.
     Returns: {status: 'ok', count: N}
     """
     body = request.get_json(force=True, silent=True)
-    if not isinstance(body, list):
-        resp = jsonify({'status': 'error', 'message': 'Expected JSON array'})
+    if isinstance(body, dict):
+        raw_wps = body.get('points') if isinstance(body.get('points'), list) else body.get('waypoints')
+    elif isinstance(body, list):
+        raw_wps = body
+    else:
+        raw_wps = None
+
+    if not isinstance(raw_wps, list):
+        resp = jsonify({'status': 'error', 'message': 'Expected JSON array or {"points": [...]}'})
         resp.status_code = 400
         return add_cors_headers(resp)
 
     wps = []
-    for item in body:
+    for item in raw_wps:
         try:
-            wps.append({'lat': float(item['lat']), 'lon': float(item['lon'])})
+            lat = float(item['lat'])
+            lon = float(item['lon'])
+            if not (math.isfinite(lat) and math.isfinite(lon)):
+                raise ValueError('non-finite coordinate')
+            wps.append({'lat': lat, 'lon': lon})
         except (KeyError, TypeError, ValueError):
-            resp = jsonify({'status': 'error', 'message': 'Each waypoint must have lat and lon'})
+            resp = jsonify({'status': 'error', 'message': 'Each waypoint must have finite numeric lat and lon'})
             resp.status_code = 400
             return add_cors_headers(resp)
 
@@ -1406,6 +1462,8 @@ def api_geofence_set():
         lat    = float(request.args['lat'])
         lon    = float(request.args['lon'])
         radius = float(request.args.get('radius', 50.0))
+        if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(radius) and radius > 0):
+            raise ValueError('coordinates must be finite and radius > 0')
     except (KeyError, ValueError) as e:
         resp = jsonify({'status': 'error', 'message': f'Invalid params: {e}'})
         resp.status_code = 400
@@ -1419,6 +1477,16 @@ def api_geofence_set():
 
     logger.info(f"Geofence set: centre=({lat}, {lon}), radius={radius} m")
     resp = jsonify({'status': 'ok'})
+    return add_cors_headers(resp)
+
+
+@app.route('/geofence/off', methods=['GET', 'POST'])
+def api_geofence_off():
+    """Disarm the circular geofence."""
+    with _gf_lock:
+        _geofence['active'] = False
+    logger.info("Geofence disarmed.")
+    resp = jsonify({'status': 'ok', 'active': False})
     return add_cors_headers(resp)
 
 
@@ -1436,15 +1504,16 @@ def api_geofence_status():
         radius = _geofence['radius']
 
     with state.lock:
-        slat = state.smooth_lat
-        slon = state.smooth_lon
+        fix_valid = state.is_fix_valid()
+        slat = state.smooth_lat if (state.smooth_lat != 0.0 or state.smooth_lon != 0.0) else state.lat
+        slon = state.smooth_lon if (state.smooth_lat != 0.0 or state.smooth_lon != 0.0) else state.lon
 
-    if active:
+    if active and fix_valid and (slat != 0.0 or slon != 0.0):
         dist   = _haversine(slat, slon, gf_lat, gf_lon)
         inside = dist <= radius
     else:
         dist   = 0.0
-        inside = False
+        inside = True if active else False
 
     data = {
         'active':     active,

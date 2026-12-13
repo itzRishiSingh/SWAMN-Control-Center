@@ -31,7 +31,7 @@ if (Test-Path $RegPath) {
 
 # Remove install folder (deferred if running from inside it)
 if (Test-Path $InstallDir) {
-    Start-Process -FilePath "cmd.exe" -ArgumentList "/c timeout /t 2 /nobreak >nul & rmdir /s /q `"$InstallDir`"" -WindowStyle Hidden
+    Start-Process -FilePath "cmd.exe" -ArgumentList "/c ping -n 3 127.0.0.1 >nul & rmdir /s /q `"$InstallDir`"" -WindowStyle Hidden
 }
 
 Write-Host "SWAMN Control Center uninstalled." -ForegroundColor Green

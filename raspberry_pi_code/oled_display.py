@@ -319,16 +319,19 @@ def get_live_telemetry():
         req = urllib.request.Request("http://127.0.0.1:5001/status", headers={"User-Agent": "SWAMN-OLED"})
         with urllib.request.urlopen(req, timeout=0.3) as resp:
             data = json.loads(resp.read().decode())
-            l = data.get("left_speed", 0)
-            r = data.get("right_speed", 0)
+            l = data.get("left", data.get("left_speed", 0))
+            r = data.get("right", data.get("right_speed", 0))
             tel["left"] = l
             tel["right"] = r
-            if l > 0 and r > 0: tel["last_cmd"] = "▲ FORWARD"
-            elif l < 0 and r < 0: tel["last_cmd"] = "▼ REVERSE"
-            elif l < 0 and r > 0: tel["last_cmd"] = "◀ SPIN LEFT"
-            elif l > 0 and r < 0: tel["last_cmd"] = "▶ SPIN RIGHT"
+            if l > 0 and r > 0: tel["last_cmd"] = "^ FORWARD"
+            elif l < 0 and r < 0: tel["last_cmd"] = "v REVERSE"
+            elif l < 0 and r > 0: tel["last_cmd"] = "< SPIN LEFT"
+            elif l > 0 and r < 0: tel["last_cmd"] = "> SPIN RIGHT"
             elif l == 0 and r == 0: tel["last_cmd"] = "STOP"
-            tel["cmd_time"] = data.get("last_command_time", 0)
+            if "last_command_time" in data:
+                tel["cmd_time"] = data["last_command_time"]
+            elif "ms_since_command" in data:
+                tel["cmd_time"] = time.time() - (float(data["ms_since_command"]) / 1000.0)
     except Exception:
         pass
 
@@ -368,6 +371,26 @@ def get_server_health_summary():
         return "READY"
 
 
+_OLED_GLYPH_MAP = str.maketrans({
+    "★": "*",
+    "▲": "^",
+    "▼": "v",
+    "◀": "<",
+    "◂": "<",
+    "▶": ">",
+    "▸": ">",
+    "⬇": "v",
+    "⬆": "^",
+    "⏹": "#",
+})
+
+
+def _oled_safe_text(text: str) -> str:
+    """Convert Unicode UI symbols/emojis into Pillow-bitmap-safe text (Latin-1)."""
+    mapped = str(text or "").translate(_OLED_GLYPH_MAP)
+    return mapped.encode("latin-1", errors="ignore").decode("latin-1").strip()
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 #  Render Frame: Live Drive Test vs Pre-Deployment Dashboard
 # ─────────────────────────────────────────────────────────────────────────────
@@ -391,12 +414,12 @@ def render_screen(ip, ssid, temp, tel, sensors, srv_summary, tick):
     if is_live_driving:
         # 1. Inverted Header
         draw.rectangle([0, 0, 127, 11], fill=1)
-        draw.text((3, 1), "★ LIVE DRIVE TEST ★", fill=0)
+        draw.text((3, 1), "* LIVE DRIVE TEST *", fill=0)
         if tick % 2 == 0:
             draw.rectangle([118, 3, 122, 7], fill=0)
 
         # 2. Large Directional Command
-        cmd = tel.get("last_cmd", "STOP")
+        cmd = _oled_safe_text(tel.get("last_cmd", "STOP")) or "STOP"
         draw.text((2, 14), f"CMD: {cmd}", fill=1)
 
         # 3. Live Dual Motor PWM Percentages
@@ -407,15 +430,15 @@ def render_screen(ip, ssid, temp, tel, sensors, srv_summary, tick):
         draw.text((2, 26), f"MOT: L:{l_sign}{l_spd}%  R:{r_sign}{r_spd}%", fill=1)
 
         # 4. Net Winch & Compass Heading
-        net = tel.get("net_cmd", "IDLE")
-        hdg = sensors.get("hdg", "---")
+        net = _oled_safe_text(tel.get("net_cmd", "IDLE")) or "IDLE"
+        hdg = _oled_safe_text(sensors.get("hdg", "---"))
         draw.text((2, 38), f"NET:{net} {hdg}", fill=1)
 
         # 5. Bottom Status Divider & IP
         draw.line([0, 50, 127, 50], fill=1)
         ip_disp = ip if ip else "NO IP"
         draw.text((2, 52), f"IP:{ip_disp}", fill=1)
-        draw.text((94, 52), f"{temp}", fill=1)
+        draw.text((94, 52), _oled_safe_text(f"{temp}"), fill=1)
 
     # ═════════════════════════════════════════════════════════
     #  MODE B: PRE-DEPLOYMENT READINESS DASHBOARD (Standby)
@@ -429,7 +452,7 @@ def render_screen(ip, ssid, temp, tel, sensors, srv_summary, tick):
 
         # 2. Wi-Fi SSID
         if ssid and ssid != "DISCONNECTED":
-            draw.text((2, 13), f"WiFi: {ssid[:13]}", fill=1)
+            draw.text((2, 13), _oled_safe_text(f"WiFi: {ssid[:13]}"), fill=1)
         else:
             draw.text((2, 13), "WiFi: SEARCHING...", fill=1)
 
@@ -442,13 +465,13 @@ def render_screen(ip, ssid, temp, tel, sensors, srv_summary, tick):
             draw.text((2, 34), "Connect phone hotspot", fill=1)
 
         # 4. Motor & Net Readiness
-        net = tel.get("net_cmd", "IDLE")
+        net = _oled_safe_text(tel.get("net_cmd", "IDLE")) or "IDLE"
         draw.text((2, 43), f"MOT:READY  NET:{net}", fill=1)
 
         # 5. Bottom Line (GPS Satellite Count & Heading)
         draw.line([0, 52, 127, 52], fill=1)
-        gps = sensors.get("gps", "GPS:SEARCH")
-        hdg = sensors.get("hdg", "---")
+        gps = _oled_safe_text(sensors.get("gps", "GPS:SEARCH"))
+        hdg = _oled_safe_text(sensors.get("hdg", "---"))
         draw.text((2, 54), f"{gps}", fill=1)
         draw.text((70, 54), f"{hdg}", fill=1)
 

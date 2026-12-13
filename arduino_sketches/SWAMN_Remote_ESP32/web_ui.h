@@ -719,7 +719,7 @@ function sendDrive(l, r, force=false){
   if(!force && (now-lastTxMs < 75)) return;
   lastSentL = tl; lastSentR = tr; lastTxMs = now;
   if(ws && wsOk && ws.readyState === 1){
-    ws.send(JSON.stringify({op:'drive', l:tl, r:tr, estop:0, seq:++driveSeq}));
+    ws.send(JSON.stringify({op:'drive', l:tl, r:tr, estop:0, sid:driveSid, seq:++driveSeq}));
     return;
   }
   if(driveInFlight){ pendingHttpDrive = {l:tl, r:tr}; return; }

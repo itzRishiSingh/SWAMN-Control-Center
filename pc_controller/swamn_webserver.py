@@ -22,6 +22,7 @@ This server:
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import shutil
@@ -69,18 +70,22 @@ if not LOGO_PATH.exists():
     LOGO_PATH = APP_DIR / "swamn_logo.jpg"
 
 DEFAULT_CONFIG: dict = {
-    "motor_url":          "http://192.168.4.101",
-    "net_url":            "http://192.168.4.102",
-    "gps_url":            "http://192.168.4.103",
-    "camera_url":         "http://192.168.4.104",
+    "motor_url":          "http://192.168.1.10:5001",
+    "net_url":            "http://192.168.1.10:5002",
+    "gps_url":            "http://192.168.1.10:5003",
+    "camera_url":         "http://192.168.1.10:5004",
+    "remote_url":         "http://192.168.1.10:5005",
+    "ap_url":             "http://192.168.1.10:5006",
     "camera_interval_s":  2.0,
     "manual_speed":       40,
     "manual_speed_left":  40,
     "manual_speed_right": 40,
     "auto_speed":         28,
-    "waypoint_radius_m":  4.0,
+    "waypoint_radius_m":  5.0,
     "avoidance_speed":    35,
     "avoidance_turn_s":   2.5,
+    "home_lat":           0.0,
+    "home_lon":           0.0,
 }
 
 
@@ -96,7 +101,7 @@ def load_config() -> dict:
     if not CONFIG_PATH.exists():
         return DEFAULT_CONFIG.copy()
     try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
         cfg = DEFAULT_CONFIG.copy()
         cfg.update(data)
         return cfg
@@ -114,6 +119,7 @@ def save_config(cfg: dict) -> None:
 # ─────────────────────────────────────────────────────────────────────────────
 _cfg_lock = threading.Lock()
 cfg: dict = load_config()
+_mode_lock = threading.Lock()
 mode: str = "manual"          # manual | record | replay
 
 _board_status: dict = {}
@@ -274,7 +280,10 @@ def _proxy_board(
     parsed = _parse_json_bytes(raw)
 
     if 200 <= status < 300:
-        parsed.setdefault("ok", True)
+        if parsed.get("status") == "error" or (parsed.get("error") and parsed.get("ok") is not True):
+            parsed["ok"] = False
+        else:
+            parsed.setdefault("ok", True)
         parsed.setdefault("supported", True)
         return jsonify(parsed), 200
 
@@ -344,10 +353,9 @@ def _poll_boards() -> None:
             gps_url = c.get("gps_url", "")
             if gps_url and result.get("gps", {}).get("online"):
                 gf_ok, gf_data = _http_json(gps_url, "/geofence/status", timeout=2.0)
-        if gf_ok and isinstance(gf_data, dict):
-            _geofence_cache = gf_data
-
         with _board_lock:
+            if gf_ok and isinstance(gf_data, dict):
+                _geofence_cache = gf_data
             _board_status = result
         _sse_wake_event.wait(timeout=3.0)
 
@@ -389,13 +397,18 @@ def _gps_sse_poller() -> None:
         with _board_lock:
             bs = dict(_board_status)
             gf = dict(_geofence_cache)
-        _broadcast("status", {k: v["online"] for k, v in bs.items()})
+        _broadcast("status", {
+            k: {"online": v["online"], "ip": (v.get("data") or {}).get("ip", "")}
+            for k, v in bs.items()
+        })
         motor_data = bs.get("motor", {}).get("data", {})
         if isinstance(motor_data, dict) and motor_data:
             _broadcast("motor", {**motor_data, "geofence": gf})
         elif gf:
             _broadcast("motor", {"geofence": gf})
-        _broadcast("mode", {"mode": mode})
+        with _mode_lock:
+            cur_mode = mode
+        _broadcast("mode", {"mode": cur_mode})
         time.sleep(2)
 
 
@@ -452,7 +465,9 @@ def api_status():
 # ─────────────────────────────────────────────────────────────────────────────
 @app.route("/api/mode", methods=["GET"])
 def api_get_mode():
-    return jsonify({"mode": mode})
+    with _mode_lock:
+        cur_mode = mode
+    return jsonify({"mode": cur_mode})
 
 
 @app.route("/api/mode", methods=["POST"])
@@ -463,15 +478,18 @@ def api_set_mode():
         return jsonify({"error": "invalid mode"}), 400
     with _cfg_lock:
         c = cfg.copy()
+    with _mode_lock:
+        old_mode = mode
+        mode = new_mode
     # Handle recording transitions
     if new_mode == "record":
         _http_raw(c.get("gps_url", ""), "/record/start", {"clear": "1"})
-    elif mode == "record" and new_mode != "record":
+    elif old_mode == "record" and new_mode != "record":
         _http_raw(c.get("gps_url", ""), "/record/stop")
     # Always stop motors on mode change
     _http_raw(c.get("motor_url", ""), "/stop")
-    mode = new_mode
-    return jsonify({"ok": True, "mode": mode})
+    _broadcast("mode", {"mode": new_mode})
+    return jsonify({"ok": True, "mode": new_mode})
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -508,22 +526,54 @@ def api_drive():
                              data.get("sid", request.args.get("sid")),
                              allow_lower=False):
         return jsonify({"ok": True, "status": "stale_ignored"})
-    left  = max(-100, min(100, int(round(float(data.get("left",  0))))))
-    right = max(-100, min(100, int(round(float(data.get("right", 0))))))
+    try:
+        left  = max(-100, min(100, int(round(float(data.get("left",  0))))))
+        right = max(-100, min(100, int(round(float(data.get("right", 0))))))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "invalid left/right value"}), 400
     ok, _ = _http_raw(c.get("motor_url", ""), "/drive", {"left": left, "right": right})
     return jsonify({"ok": ok, "left": left, "right": right})
 
 
 @app.route("/api/stop", methods=["POST", "GET"])
 def api_stop():
+    global mode
     with _cfg_lock:
         c = cfg.copy()
-    data = request.get_json(force=False, silent=True) or {}
-    _accept_drive_seq(data.get("seq", request.args.get("seq")),
-                      data.get("sid", request.args.get("sid")),
+    q, j = _req_payload()
+    _accept_drive_seq(j.get("seq", q.get("seq")),
+                      j.get("sid", q.get("sid")),
                       allow_lower=True)
-    ok, _ = _http_raw(c.get("motor_url", ""), "/stop")
+    estop_raw = q.get("estop", j.get("estop"))
+    params = {"estop": "1"} if str(estop_raw).lower() in ("1", "true", "yes") else None
+    ok, _ = _http_raw(c.get("motor_url", ""), "/stop", params=params)
+    with _mode_lock:
+        if mode == "replay":
+            mode = "manual"
+            _broadcast("mode", {"mode": mode})
     return jsonify({"ok": ok})
+
+
+@app.route("/api/estop", methods=["POST", "GET"])
+def api_estop():
+    global mode
+    with _cfg_lock:
+        c = cfg.copy()
+    ok, _ = _http_raw(c.get("motor_url", ""), "/estop")
+    with _mode_lock:
+        if mode == "replay":
+            mode = "manual"
+            _broadcast("mode", {"mode": mode})
+    return jsonify({"ok": ok, "estop_latched": True})
+
+
+@app.route("/api/estop/clear", methods=["POST", "GET"])
+def api_estop_clear():
+    return _proxy_board(
+        "motor", "/estop/clear",
+        method="POST" if request.method == "POST" else "GET",
+        timeout=2.5, fallback_get_on_405=True,
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -569,15 +619,28 @@ def api_failsafe_ping():
 def api_patrol():
     body = request.get_json(force=True, silent=True) or {}
     if "waypoints" in body:
-        wps = body.get("waypoints")
-        if not isinstance(wps, list) or len(wps) < 2:
+        pts_key = "waypoints"
+        pts = body.get("waypoints")
+        if not isinstance(pts, list) or len(pts) < 2:
             return jsonify({"ok": False, "error": "Need at least 2 waypoints"}), 400
     elif "corners" in body:
-        corners = body.get("corners")
-        if not isinstance(corners, list) or len(corners) < 2:
+        pts_key = "corners"
+        pts = body.get("corners")
+        if not isinstance(pts, list) or len(pts) < 2:
             return jsonify({"ok": False, "error": "Need at least 2 corners"}), 400
     else:
         return jsonify({"ok": False, "error": "Provide 'waypoints' or 'corners'"}), 400
+
+    for idx, pt in enumerate(pts):
+        if not isinstance(pt, dict) or "lat" not in pt or "lon" not in pt:
+            return jsonify({"ok": False, "error": f"Invalid {pts_key}[{idx}]"}), 400
+        try:
+            lat_f = float(pt["lat"])
+            lon_f = float(pt["lon"])
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": f"Non-numeric {pts_key}[{idx}]"}), 400
+        if not (math.isfinite(lat_f) and math.isfinite(lon_f)) or abs(lat_f) > 90.0 or abs(lon_f) > 180.0:
+            return jsonify({"ok": False, "error": f"Out-of-range {pts_key}[{idx}]"}), 400
 
     return _proxy_board(
         "motor", "/patrol", method="POST",
@@ -760,6 +823,10 @@ def api_geofence_set():
         lat_f = float(lat)
         lon_f = float(lon)
         rad_f = max(5.0, float(radius))
+        if not (math.isfinite(lat_f) and math.isfinite(lon_f) and math.isfinite(rad_f)):
+            raise ValueError("non-finite")
+        if abs(lat_f) > 90.0 or abs(lon_f) > 180.0:
+            raise ValueError("out of range")
     except Exception:
         return jsonify({"ok": False, "error": "Invalid geofence coordinates or radius"}), 400
 
@@ -768,25 +835,31 @@ def api_geofence_set():
     if m_st == 405:
         m_st, m_raw, _ = _http_request(c.get("motor_url", ""), "/geofence/set", method="GET", params=params, timeout=2.5)
     if 200 <= m_st < 300:
-        _geofence_cache = {
+        if c.get("gps_url"):
+            _http_request(c.get("gps_url", ""), "/geofence/set", method="GET", params=params, timeout=1.5)
+        gf_snap = {
             "active": True,
             "inside": True,
             "center_lat": lat_f,
             "center_lon": lon_f,
             "radius_m": rad_f,
         }
-        return jsonify({"ok": True, "supported": True, **_geofence_cache}), 200
+        with _board_lock:
+            _geofence_cache = gf_snap
+        return jsonify({"ok": True, "supported": True, **gf_snap}), 200
 
     g_st, g_raw, _ = _http_request(c.get("gps_url", ""), "/geofence/set", method="GET", params=params, timeout=2.5)
     if 200 <= g_st < 300:
-        _geofence_cache = {
+        gf_snap = {
             "active": True,
             "inside": True,
             "center_lat": lat_f,
             "center_lon": lon_f,
             "radius_m": rad_f,
         }
-        return jsonify({"ok": True, "supported": True, **_geofence_cache}), 200
+        with _board_lock:
+            _geofence_cache = gf_snap
+        return jsonify({"ok": True, "supported": True, **gf_snap}), 200
 
     supported = not (g_st in (404, 405, 501) and m_st in (404, 405, 501))
     return jsonify({
@@ -809,7 +882,8 @@ def api_geofence_off():
     g_st, g_raw, _ = _http_request(c.get("gps_url", ""), "/geofence/off", method="GET", timeout=2.0)
 
     if 200 <= m_st < 300 or 200 <= g_st < 300:
-        _geofence_cache["active"] = False
+        with _board_lock:
+            _geofence_cache["active"] = False
         return jsonify({"ok": True, "supported": True, "active": False}), 200
 
     # Graceful fallback on motor_server if /geofence/off isn't implemented separately
@@ -818,7 +892,8 @@ def api_geofence_off():
         json_body={"geofence_rth": False}, timeout=2.0
     )
     if 200 <= fs_st < 300:
-        _geofence_cache["active"] = False
+        with _board_lock:
+            _geofence_cache["active"] = False
         return jsonify({"ok": True, "supported": True, "active": False, "note": "geofence_rth disabled via /failsafe"}), 200
 
     supported = not (m_st in (404, 405, 501) and g_st in (404, 405, 501))
@@ -909,7 +984,7 @@ def api_telemetry_export():
     st, raw, ctype = _http_request(murl, "/telemetry/export", method="GET", timeout=5.0)
     if 200 <= st < 300:
         return Response(
-            raw, status=200, mimetype=ctype or "text/csv",
+            raw, status=200, content_type=ctype or "text/csv",
             headers={"Content-Disposition": "attachment; filename=swamn_telemetry.csv"},
         )
     return jsonify({"ok": False, "supported": st not in (404, 405, 501), "upstream_status": st, "error": "Telemetry export unavailable"}), 200
@@ -923,7 +998,7 @@ def api_net():
     with _cfg_lock:
         c = cfg.copy()
     cmd = (request.get_json(force=True, silent=True) or {}).get("cmd", "stop")
-    if cmd not in ("expand", "contract", "stop"):
+    if cmd not in ("expand", "contract", "expand1", "contract1", "expand2", "contract2", "stop"):
         return jsonify({"error": "invalid cmd"}), 400
     ok, _ = _http_raw(c.get("net_url", ""), "/net", {"cmd": cmd})
     return jsonify({"ok": ok})
@@ -1034,6 +1109,33 @@ def api_path_clear():
     return _proxy_board("gps", "/path/clear", method="GET", timeout=2.5)
 
 
+@app.route("/api/waypoints", methods=["GET", "POST"])
+def api_waypoints():
+    if request.method == "GET":
+        return _proxy_board("gps", "/path", method="GET", timeout=3.0, defaults_on_unsupported={"points": []})
+    body = request.get_json(force=True, silent=True)
+    if isinstance(body, dict) and "waypoints" in body and "points" not in body:
+        body = {"points": body["waypoints"]}
+    pts = body.get("points") if isinstance(body, dict) else body
+    if not isinstance(pts, list):
+        return jsonify({"ok": False, "error": "Provide a list of waypoints or {\"points\": [...]}"}), 400
+    for idx, pt in enumerate(pts):
+        if not isinstance(pt, dict) or "lat" not in pt or "lon" not in pt:
+            return jsonify({"ok": False, "error": f"Invalid waypoint[{idx}]"}), 400
+        try:
+            lat_f, lon_f = float(pt["lat"]), float(pt["lon"])
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": f"Non-numeric waypoint[{idx}]"}), 400
+        if not (math.isfinite(lat_f) and math.isfinite(lon_f)) or abs(lat_f) > 90.0 or abs(lon_f) > 180.0:
+            return jsonify({"ok": False, "error": f"Out-of-range waypoint[{idx}]"}), 400
+    return _proxy_board("gps", "/waypoints", method="POST", json_body=body, timeout=3.0, fallback_get_on_405=False)
+
+
+@app.route("/api/waypoints/clear", methods=["POST", "GET"])
+def api_waypoints_clear():
+    return _proxy_board("gps", "/waypoints/clear", method="GET", timeout=2.5)
+
+
 @app.route("/api/export/gpx", methods=["GET"])
 def api_export_gpx():
     with _cfg_lock:
@@ -1074,7 +1176,12 @@ def api_save_path():
     body = request.get_json(force=True, silent=True) or {}
     raw_points = body.get("points")
     if isinstance(raw_points, list) and len(raw_points) > 0:
-        points = [(float(p["lat"]), float(p["lon"])) for p in raw_points if "lat" in p and "lon" in p]
+        try:
+            points = [(float(p["lat"]), float(p["lon"])) for p in raw_points if isinstance(p, dict) and "lat" in p and "lon" in p]
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "invalid waypoint coordinates"}), 400
+        if not points:
+            return jsonify({"ok": False, "error": "no valid waypoints provided"}), 400
     else:
         with _cfg_lock:
             c = cfg.copy()
@@ -1106,7 +1213,10 @@ def api_load_path():
     fpath = PATHS_DIR / filename
     if not fpath.exists():
         return jsonify({"error": "file not found"}), 404
-    data = json.loads(fpath.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(fpath.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return jsonify({"error": "invalid path file"}), 400
     return jsonify(data)
 
 
@@ -1114,13 +1224,14 @@ def _load_presets_store() -> list[dict]:
     if not PRESETS_PATH.exists():
         return []
     try:
-        data = json.loads(PRESETS_PATH.read_text(encoding="utf-8"))
+        data = json.loads(PRESETS_PATH.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, list) else []
     except Exception:
         return []
 
 
 def _save_presets_store(items: list[dict]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
     PRESETS_PATH.write_text(json.dumps(items, indent=2), encoding="utf-8")
 
 
@@ -1146,15 +1257,21 @@ def api_presets():
         if not isinstance(wps, list) or len(wps) == 0:
             return jsonify({"ok": False, "error": "no waypoints to save"}), 400
 
-        entry = {
-            "name": name,
-            "saved_at": datetime.now().isoformat(timespec="seconds"),
-            "waypoints": [{"lat": float(w["lat"]), "lon": float(w["lon"])} for w in wps if "lat" in w and "lon" in w],
-            "loop": bool(body.get("loop", False)),
-            "rth_after": bool(body.get("rth_after", True)),
-            "speed": float(body.get("speed", 35)),
-            "arrival_radius": float(body.get("arrival_radius", 4.0)),
-        }
+        try:
+            parsed_wps = [{"lat": float(w["lat"]), "lon": float(w["lon"])} for w in wps if isinstance(w, dict) and "lat" in w and "lon" in w]
+            if not parsed_wps:
+                return jsonify({"ok": False, "error": "no valid waypoints to save"}), 400
+            entry = {
+                "name": name,
+                "saved_at": datetime.now().isoformat(timespec="seconds"),
+                "waypoints": parsed_wps,
+                "loop": bool(body.get("loop", False)),
+                "rth_after": bool(body.get("rth_after", True)),
+                "speed": float(body.get("speed", 35)),
+                "arrival_radius": float(body.get("arrival_radius", 4.0)),
+            }
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "invalid preset parameters"}), 400
         items = [p for p in items if p.get("name") != name]
         items.insert(0, entry)
         _save_presets_store(items[:30])
@@ -1167,7 +1284,9 @@ def api_presets():
 @app.route("/camera/stream")
 def camera_stream():
     with _cfg_lock:
-        camera_url = cfg.get("camera_url", "")
+        camera_url = (cfg.get("camera_url", "") or "").strip()
+    if not camera_url:
+        return Response("Camera URL not configured", status=503)
     try:
         req  = urllib.request.Request(camera_url.rstrip("/") + "/stream")
         resp = urllib.request.urlopen(req, timeout=10.0)
@@ -1182,6 +1301,11 @@ def camera_stream():
                     yield chunk
             except Exception:
                 pass
+            finally:
+                try:
+                    r.close()
+                except Exception:
+                    pass
 
         return Response(
             stream_with_context(_gen(resp)),
@@ -2435,6 +2559,14 @@ function latLonToXY(refLat, refLon, lat, lon) {
 function xyToLatLon(refLat, refLon, x, y) {
   return { lat: refLat + y / METERS_PER_DEG_LAT, lon: refLon + x / mPerDegLon(refLat) };
 }
+function escHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 function fmtClock(sec) {
   if (sec === null || sec === undefined || isNaN(sec)) return '--:--';
   const s = Math.max(0, Math.round(sec));
@@ -2771,10 +2903,15 @@ function retryCam() {
 }
 
 async function toggleFlash() {
-  flashOn = !flashOn;
-  document.getElementById('flash-btn').classList.toggle('on', flashOn);
-  await POST('/api/flash', {state: flashOn ? 'on' : 'off'});
-  log('Flash ' + (flashOn ? 'ON ⚡' : 'OFF'), '#F59E0B');
+  const nextState = !flashOn;
+  const r = await POST('/api/flash', {state: nextState ? 'on' : 'off'});
+  if (r.ok) {
+    flashOn = nextState;
+    document.getElementById('flash-btn').classList.toggle('on', flashOn);
+    log('Flash ' + (flashOn ? 'ON ⚡' : 'OFF'), '#F59E0B');
+  } else {
+    log('Flash not supported or camera offline (ESP32-CAM only)', '#F59E0B');
+  }
 }
 
 async function captureSnapshot() {
@@ -2927,9 +3064,9 @@ function applyMotorState(m) {
   const pBar = document.getElementById('patrol-bar');
   const pLbl = document.getElementById('patrol-live-stat');
   if (live.patrolActive && live.patrolTotal > 0) {
-    const pct = Math.round((live.patrolIdx / live.patrolTotal) * 100);
+    const pct = Math.round((Math.min(live.patrolIdx, live.patrolTotal) / live.patrolTotal) * 100);
     if (pBar) pBar.style.width = pct + '%';
-    if (pLbl) pLbl.textContent = `Patrol: WP ${live.patrolIdx + 1}/${live.patrolTotal} (${pct}%)`;
+    if (pLbl) pLbl.textContent = `Patrol: WP ${Math.min(live.patrolIdx + 1, live.patrolTotal)}/${live.patrolTotal} (${pct}%)`;
   } else {
     if (pBar) pBar.style.width = '0%';
     if (pLbl) pLbl.textContent = 'Patrol: Idle';
@@ -3240,7 +3377,11 @@ function applyStatus(s) {
     if (dot) dot.className = 'dot ' + cls;
     if (sbd) sbd.className = 'sb-d ' + cls;
     const ipEl = document.getElementById('ip-' + key);
-    if (ipEl) ipEl.textContent = data.ip || (on ? 'online' : 'offline');
+    if (ipEl) {
+      if (data.ip) ipEl.textContent = data.ip;
+      else if (!on) ipEl.textContent = 'offline';
+      else if (!ipEl.textContent || ipEl.textContent === '--' || ipEl.textContent === 'offline') ipEl.textContent = 'online';
+    }
     const exEl = document.getElementById('ex-' + key);
     if (exEl && on) {
       const parts = [];
@@ -3752,10 +3893,12 @@ function syncPatternFields() {
 function generatePattern(append) {
   const type   = document.getElementById('pat-type').value;
   const origin = document.getElementById('pat-origin').value;
-  const p1     = Number(document.getElementById('pat-p1').value || 30);
-  const p2     = Number(document.getElementById('pat-p2').value || 0);
-  const p3     = Number(document.getElementById('pat-p3').value || 8);
-  const rotDeg = Number(document.getElementById('pat-rot').value || 0);
+  const p1     = Number(document.getElementById('pat-p1').value) || 30;
+  const p2raw  = Number(document.getElementById('pat-p2').value);
+  const p2     = Number.isFinite(p2raw) ? p2raw : 0;
+  const p3     = Number(document.getElementById('pat-p3').value) || 8;
+  const rotRaw = Number(document.getElementById('pat-rot').value);
+  const rotDeg = Number.isFinite(rotRaw) ? rotRaw : 0;
 
   let ctr = getRadarCenter();
   if (origin === 'home' && live.homeSet) ctr = {lat: live.homeLat, lon: live.homeLon};
@@ -3781,13 +3924,16 @@ function generatePattern(append) {
     }
   } else if (type === 'outback') {
     const dist = Math.max(5, p1);
+    const legs = Math.max(1, Math.min(10, Math.round(p3)));
     const brgRad = (p2 + rotDeg) * Math.PI / 180;
     const dx = Math.sin(brgRad) * dist, dy = Math.cos(brgRad) * dist;
     const llStart = xyToLatLon(ctr.lat, ctr.lon, 0, 0);
     const llFar   = xyToLatLon(ctr.lat, ctr.lon, dx, dy);
     gen.push({lat: Number(llStart.lat.toFixed(6)), lon: Number(llStart.lon.toFixed(6))});
-    gen.push({lat: Number(llFar.lat.toFixed(6)),   lon: Number(llFar.lon.toFixed(6))});
-    gen.push({lat: Number(llStart.lat.toFixed(6)), lon: Number(llStart.lon.toFixed(6))});
+    for (let k = 0; k < legs; k++) {
+      gen.push({lat: Number(llFar.lat.toFixed(6)),   lon: Number(llFar.lon.toFixed(6))});
+      gen.push({lat: Number(llStart.lat.toFixed(6)), lon: Number(llStart.lon.toFixed(6))});
+    }
   } else {
     const rad = Math.max(4, p1), cnt = Math.max(4, Math.min(36, Math.round(p3)));
     for (let i = 0; i < cnt; i++) {
@@ -3841,7 +3987,7 @@ function _syncPresetDropdown(list) {
   const sel = document.getElementById('preset-select');
   if (!sel) return;
   sel.innerHTML = '<option value="">-- Select Saved Preset --</option>' +
-    list.map(p => `<option value="${p.name}">${p.name} (${(p.waypoints||[]).length} WPs)</option>`).join('');
+    list.map(p => `<option value="${escHtml(p.name)}">${escHtml(p.name)} (${(p.waypoints||[]).length} WPs)</option>`).join('');
   window._cachedPresets = list;
 }
 
@@ -3957,10 +4103,10 @@ async function refreshPaths() {
   el.innerHTML = r.map(p => `
     <div class="path-item">
       <div class="pi">
-        <div class="pi-name">${p.name}</div>
-        <div class="pi-meta">${p.count} pts &nbsp;·&nbsp; ${(p.saved_at||'').slice(0,16)}</div>
+        <div class="pi-name">${escHtml(p.name)}</div>
+        <div class="pi-meta">${p.count} pts &nbsp;·&nbsp; ${escHtml((p.saved_at||'').slice(0,16))}</div>
       </div>
-      <button class="btn btn-sm" onclick="loadSavedPath('${p.filename}')">Load</button>
+      <button class="btn btn-sm" onclick="loadSavedPath('${escHtml(p.filename)}')">Load</button>
     </div>`).join('');
 }
 
@@ -4033,7 +4179,10 @@ function connectSSE() {
     try {
       const d = JSON.parse(e.data);
       const shaped = {};
-      for (const [k,v] of Object.entries(d)) shaped[k] = {online:v, data:{}};
+      for (const [k,v] of Object.entries(d)) {
+        if (v && typeof v === 'object') shaped[k] = {online: !!v.online, data: v.ip ? {ip: v.ip} : {}};
+        else shaped[k] = {online: !!v, data: {}};
+      }
       applyStatus(shaped);
     } catch(_){}
   });

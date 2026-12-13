@@ -212,6 +212,7 @@ private:
   double   lastGoodLat       = 0.0;
   double   lastGoodLon       = 0.0;
   bool     hasGoodPos        = false;
+  uint8_t  consecutiveOutliers = 0;
   double   lastSavedAgpsLat  = 0.0;
   double   lastSavedAgpsLon  = 0.0;
 
@@ -249,7 +250,7 @@ private:
       fusedHeadingDeg = gpsCourseDeg;
       return;
     }
-    if (isFixValid() && speedKmph > 1.2f && gpsCourseDeg > 0.01f) {
+    if (isFixValid() && speedKmph > 1.2f) {
       float r1 = gpsCourseDeg * (float)(M_PI / 180.0);
       float r2 = magHeadingDeg * (float)(M_PI / 180.0);
       float ss = 0.6f * sinf(r1) + 0.4f * sinf(r2);
@@ -387,8 +388,8 @@ private:
       0x01, 0x00, 0x74, 0x10, 0x01,  // CFG-UART1OUTPROT-UBX = 1
       0x02, 0x00, 0x74, 0x10, 0x01,  // CFG-UART1OUTPROT-NMEA = 1
       0x07, 0x00, 0x91, 0x20, 0x01,  // CFG-MSGOUT-UBX_NAV_PVT_UART1 = 1
-      0xAB, 0x00, 0x91, 0x20, 0x01,  // CFG-MSGOUT-NMEA_ID_RMC_UART1 = 1
-      0xBA, 0x00, 0x91, 0x20, 0x01   // CFG-MSGOUT-NMEA_ID_GGA_UART1 = 1
+      0xAC, 0x00, 0x91, 0x20, 0x01,  // CFG-MSGOUT-NMEA_ID_RMC_UART1 = 1
+      0xBB, 0x00, 0x91, 0x20, 0x01   // CFG-MSGOUT-NMEA_ID_GGA_UART1 = 1
     };
     sendUbx(0x06, 0x8A, valset, sizeof(valset));
     delay(30);
@@ -464,14 +465,23 @@ private:
       return;
     }
     if (hasGoodPos) {
+      bool fixTimedOut = (lastFixMs > 0) && ((millis() - lastFixMs) > GPS_FIX_MAX_AGE_MS);
       double jump = SwamnGeo::haversineM(lastGoodLat, lastGoodLon, newLat, newLon);
-      if (jump > GPS_OUTLIER_MAX_M) {
+      if (jump > GPS_OUTLIER_MAX_M && !fixTimedOut && consecutiveOutliers < 5) {
+        consecutiveOutliers++;
         fixesRejected++;
         return;
       }
-      smoothLat = smoothLat * 0.45 + newLat * 0.55;
-      smoothLon = smoothLon * 0.45 + newLon * 0.55;
+      consecutiveOutliers = 0;
+      if (jump > GPS_OUTLIER_MAX_M) {
+        smoothLat = newLat;
+        smoothLon = newLon;
+      } else {
+        smoothLat = smoothLat * 0.45 + newLat * 0.55;
+        smoothLon = smoothLon * 0.45 + newLon * 0.55;
+      }
     } else {
+      consecutiveOutliers = 0;
       smoothLat = newLat;
       smoothLon = newLon;
     }
@@ -496,9 +506,12 @@ private:
 
       // 1. Check UBX state machine
       if (ubxState > 0 || b == 0xB5) {
+        bool wasWaitSync2 = (ubxState == 1);
         feedUbxByte(b);
         nmeaActive = false;
-        continue;
+        if (!(wasWaitSync2 && ubxState == 0 && b == '$')) {
+          continue;
+        }
       }
 
       // 2. Check NMEA sentence
@@ -526,7 +539,8 @@ private:
         if (b == 0xB5) ubxState = 1;
         break;
       case 1:
-        ubxState = (b == 0x62) ? 2 : 0;
+        if (b == 0x62) ubxState = 2;
+        else if (b != 0xB5) ubxState = 0;
         break;
       case 2:
         ubxCls = b; ubxCkA = b; ubxCkB = b; ubxState = 3;
@@ -611,7 +625,22 @@ private:
     return count;
   }
 
+  static bool verifyNmeaChecksum(const char *line) {
+    if (!line || line[0] != '$') return false;
+    const char *star = strchr(line + 1, '*');
+    if (!star) return true;  // tolerate checksum-less test sentences
+    if (!star[1] || !star[2]) return false;
+    uint8_t calc = 0;
+    for (const char *p = line + 1; p < star; p++) calc ^= (uint8_t)(*p);
+    char hex[3] = { star[1], star[2], '\0' };
+    char *endp = nullptr;
+    long got = strtol(hex, &endp, 16);
+    if (endp != hex + 2) return false;
+    return (uint8_t)got == calc;
+  }
+
   void parseNmeaLine(char *line) {
+    if (!verifyNmeaChecksum(line)) return;
     char *f[20];
     int n = splitCsv(line, f, 20);
     if (n < 6) return;
@@ -627,8 +656,10 @@ private:
         acceptOrRejectFix(false, 0.0, 0.0, 0.0f, 0.0f, sats, hdop);
         return;
       }
+      if (!f[3][0] || !f[5][0]) return;
       double nLat = nmeaCoordToDeg(f[3], f[4][0]);
       double nLon = nmeaCoordToDeg(f[5], f[6][0]);
+      if (fabs(nLat) < 0.0001 && fabs(nLon) < 0.0001) return;
       float  knots = f[7][0] ? (float)atof(f[7]) : 0.0f;
       float  crs   = f[8][0] ? (float)atof(f[8]) : gpsCourseDeg;
       acceptOrRejectFix(true, nLat, nLon, knots * 1.852f, crs, sats, hdop);

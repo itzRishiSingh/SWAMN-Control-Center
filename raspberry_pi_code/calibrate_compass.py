@@ -181,10 +181,14 @@ def main():
         while True:
             c = api_get(base_url, "/compass")
             g = api_get(base_url, "/gps")
+            hdg = float(c.get('heading_deg') or 0.0)
+            card = str(c.get('heading_cardinal') or '--')
+            fused = float(g.get('fused_heading_deg') or 0.0)
+            course = float(g.get('gps_course_deg') or 0.0)
             sys.stdout.write(
-                f"\r  Front Heading: {c.get('heading_deg'):6.1f} deg ({c.get('heading_cardinal'):2s}) | "
-                f"Fused: {g.get('fused_heading_deg'):6.1f} deg | "
-                f"GPS Course: {g.get('gps_course_deg'):6.1f} deg   "
+                f"\r  Front Heading: {hdg:6.1f} deg ({card:2s}) | "
+                f"Fused: {fused:6.1f} deg | "
+                f"GPS Course: {course:6.1f} deg   "
             )
             sys.stdout.flush()
             time.sleep(0.2)

@@ -40,7 +40,8 @@ Get-ChildItem -Path $SourceDir -Force | Where-Object { $ExcludeFiles -notcontain
 }
 
 if ($null -ne $SavedConfig) {
-    Set-Content -Path $ExistingConfig -Value $SavedConfig -Encoding UTF8
+    # Write UTF-8 without BOM so Python json.loads(..., encoding='utf-8') always parses cleanly
+    [System.IO.File]::WriteAllText($ExistingConfig, $SavedConfig, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 $InstalledExe = Join-Path $InstallDir "SWAMN_Control_Center.exe"

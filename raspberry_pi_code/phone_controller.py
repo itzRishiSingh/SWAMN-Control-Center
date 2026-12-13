@@ -23,6 +23,7 @@ Usage:
   # Then open http://<PI_IP>:5000 on your phone browser
 """
 
+import argparse
 import socket
 import threading
 import urllib.request
@@ -77,10 +78,17 @@ def forward_request(base_url, path, method="GET", params=None, json_body=None, t
     except Exception as exc:
         return json.dumps({"status": "error", "message": str(exc)}).encode(), 502, "application/json"
 
+_telemetry_lock = threading.Lock()
+
+
+def _set_telemetry(**kwargs):
+    with _telemetry_lock:
+        _vessel_telemetry.update(kwargs)
+
+
 def _forward_motor_flex(path, label=None, timeout=2.5):
     if label:
-        _vessel_telemetry["last_cmd"] = label
-        _vessel_telemetry["cmd_time"] = time.time()
+        _set_telemetry(last_cmd=label, cmd_time=time.time())
     params = dict(request.args) if request.args else None
     body = request.get_json(force=True, silent=True) if request.method == "POST" else None
     data, code, ctype = forward_request(
@@ -158,7 +166,8 @@ def _accept_drive_seq(allow_lower=False):
 
 @app.route("/api/telemetry/live")
 def api_telemetry_live():
-    return jsonify(_vessel_telemetry)
+    with _telemetry_lock:
+        return jsonify(dict(_vessel_telemetry))
 
 @app.route("/api/drive")
 def api_drive():
@@ -173,10 +182,12 @@ def api_drive():
     except Exception:
         l_int, r_int = 0, 0
 
-    _vessel_telemetry["last_cmd"] = _interpret_drive_cmd(l_int, r_int)
-    _vessel_telemetry["left"] = l_int
-    _vessel_telemetry["right"] = r_int
-    _vessel_telemetry["cmd_time"] = time.time()
+    _set_telemetry(
+        last_cmd=_interpret_drive_cmd(l_int, r_int),
+        left=l_int,
+        right=r_int,
+        cmd_time=time.time(),
+    )
 
     data, code, ctype = forward_get(MOTOR_URL, "/drive", {"left": left, "right": right})
     return Response(data, status=code, mimetype=ctype)
@@ -186,10 +197,12 @@ def api_stop():
     _accept_drive_seq(allow_lower=True)
     estop = request.args.get("estop")
 
-    _vessel_telemetry["last_cmd"] = "🛑 E-STOP" if estop in ("1", "true", "yes") else "⏹ ALL-STOP"
-    _vessel_telemetry["left"] = 0
-    _vessel_telemetry["right"] = 0
-    _vessel_telemetry["cmd_time"] = time.time()
+    _set_telemetry(
+        last_cmd="🛑 E-STOP" if estop in ("1", "true", "yes") else "⏹ ALL-STOP",
+        left=0,
+        right=0,
+        cmd_time=time.time(),
+    )
     params = {"estop": estop} if estop is not None else None
     data, code, ctype = forward_get(MOTOR_URL, "/stop", params)
     return Response(data, status=code, mimetype=ctype)
@@ -205,15 +218,13 @@ def api_status():
 
 @app.route("/api/rth", methods=["GET", "POST"])
 def api_rth():
-    _vessel_telemetry["last_cmd"] = "🏠 RTH ACTIVE"
-    _vessel_telemetry["cmd_time"] = time.time()
+    _set_telemetry(last_cmd="🏠 RTH ACTIVE", cmd_time=time.time())
     data, code, ctype = forward_request(MOTOR_URL, "/rth", method=request.method)
     return Response(data, status=code, mimetype=ctype)
 
 @app.route("/api/rth/cancel", methods=["GET", "POST"])
 def api_rth_cancel():
-    _vessel_telemetry["last_cmd"] = "⏹ RTH CANCELLED"
-    _vessel_telemetry["cmd_time"] = time.time()
+    _set_telemetry(last_cmd="⏹ RTH CANCELLED", cmd_time=time.time())
     data, code, ctype = forward_request(MOTOR_URL, "/rth/cancel", method=request.method)
     return Response(data, status=code, mimetype=ctype)
 
@@ -246,8 +257,7 @@ def api_failsafe_ping():
 
 @app.route("/api/patrol", methods=["POST"])
 def api_patrol():
-    _vessel_telemetry["last_cmd"] = "🗺️ PATROL ACTIVE"
-    _vessel_telemetry["cmd_time"] = time.time()
+    _set_telemetry(last_cmd="🗺️ PATROL ACTIVE", cmd_time=time.time())
     body = request.get_json(force=True, silent=True) or {}
     data, code, ctype = forward_request(MOTOR_URL, "/patrol", method="POST", json_body=body, timeout=3.0)
     return Response(data, status=code, mimetype=ctype)
@@ -298,16 +308,16 @@ def api_geofence_set():
     lon = params.get("lon")
     radius = params.get("radius", 50.0)
 
-    if not lat or not lon:
+    if lat is None or lon is None or str(lat).strip() == "" or str(lon).strip() == "":
         g_raw, g_code, _ = forward_get(GPS_URL, "/gps", timeout=1.5)
         if g_code == 200:
             try:
                 gd = json.loads(g_raw)
-                if gd.get("fix") and gd.get("lat") and gd.get("lon"):
+                if gd.get("fix") and gd.get("lat") is not None and gd.get("lon") is not None:
                     lat, lon = gd["lat"], gd["lon"]
             except Exception:
                 pass
-        if not lat or not lon:
+        if lat is None or lon is None or str(lat).strip() == "" or str(lon).strip() == "":
             h_raw, h_code, _ = forward_get(MOTOR_URL, "/home/get", timeout=1.5)
             if h_code == 200:
                 try:
@@ -317,7 +327,7 @@ def api_geofence_set():
                 except Exception:
                     pass
 
-    if not lat or not lon:
+    if lat is None or lon is None or str(lat).strip() == "" or str(lon).strip() == "":
         return jsonify({"status": "error", "message": "Missing lat/lon and no GPS fix or Home available"}), 400
 
     gf_params = {"lat": lat, "lon": lon, "radius": radius}
@@ -345,12 +355,12 @@ def api_geofence_status():
 def api_net():
     cmd = request.args.get("cmd", default="stop").upper()
     if cmd == "EXPAND":
-        _vessel_telemetry["net_cmd"] = "⬇ EXPANDING"
+        net_lbl = "⬇ EXPANDING"
     elif cmd == "CONTRACT":
-        _vessel_telemetry["net_cmd"] = "⬆ RETRACTING"
+        net_lbl = "⬆ RETRACTING"
     else:
-        _vessel_telemetry["net_cmd"] = "IDLE"
-    _vessel_telemetry["net_time"] = time.time()
+        net_lbl = "IDLE"
+    _set_telemetry(net_cmd=net_lbl, net_time=time.time())
 
     data, code, ctype = forward_get(NET_URL, "/net", {"cmd": cmd.lower()})
     return Response(data, status=code, mimetype=ctype)
@@ -1758,7 +1768,7 @@ HTML_PAGE = """<!DOCTYPE html>
               <button class="mini-btn" onclick="stopExtraMode()">⏹</button>
             </div>
             <div class="row-wrap">
-              <button class="mini-btn warn" onclick="toggleLoiter()">⚓ Anchor / Loiter</button>
+              <button class="mini-btn warn" id="btn-loiter" onclick="toggleLoiter()">⚓ Anchor / Loiter</button>
               <button class="mini-btn primary" onclick="triggerRTH(true)">🏠 Come Home Now</button>
               <button class="mini-btn danger" onclick="cancelRTH()">✕ Cancel RTH</button>
               <button class="mini-btn" onclick="alignBowNorth()">🧭 Bow=N(0°)</button>
@@ -3811,6 +3821,8 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('qbtn-hdg').classList.toggle('active', st.extra_mode === 'hdg_hold');
       document.getElementById('qbtn-cruise').classList.toggle('active', st.extra_mode === 'cruise');
       document.getElementById('qbtn-orbit').classList.toggle('active', st.extra_mode === 'orbit');
+      const btnLoiter = document.getElementById('btn-loiter');
+      if (btnLoiter) btnLoiter.classList.toggle('active', !!st.loiter_active);
 
       // Patrol progress bar & tap bar stop button
       const pct = st.patrol_active && st.patrol_total > 0
@@ -3947,6 +3959,20 @@ def index():
     return HTML_PAGE, 200, {"Content-Type": "text/html; charset=utf-8"}
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="SWAMN Phone Web Controller")
+    parser.add_argument("--port", type=int, default=5000, help="HTTP port (default: 5000)")
+    parser.add_argument("--motor-url", default=MOTOR_URL, help="Motor server base URL")
+    parser.add_argument("--net-url", default=NET_URL, help="Net server base URL")
+    parser.add_argument("--gps-url", default=GPS_URL, help="GPS server base URL")
+    parser.add_argument("--camera-url", default=CAMERA_URL, help="Camera server base URL")
+    parser.add_argument("--mock", action="store_true", help="Accepted for CLI parity with other servers")
+    args = parser.parse_args()
+
+    MOTOR_URL = args.motor_url.rstrip("/")
+    NET_URL = args.net_url.rstrip("/")
+    GPS_URL = args.gps_url.rstrip("/")
+    CAMERA_URL = args.camera_url.rstrip("/")
+
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("8.8.8.8", 80))
@@ -3959,9 +3985,9 @@ if __name__ == "__main__":
     print("  SWAMN Mobile Controller & GPS Trail Tracker (Pi 5)")
     print("  Unified Single-DOM Engine (Landscape & Portrait)")
     print("=" * 65)
-    print(f"  Phone Browser URL: http://{local_ip}:5000")
-    print(f"  Localhost:        http://127.0.0.1:5000")
+    print(f"  Phone Browser URL: http://{local_ip}:{args.port}")
+    print(f"  Localhost:        http://127.0.0.1:{args.port}")
     print("=" * 65)
     print("Ready for phone connection. Press Ctrl+C to stop.")
 
-    app.run(host="0.0.0.0", port=5000, debug=False, threaded=True)
+    app.run(host="0.0.0.0", port=args.port, debug=False, threaded=True)

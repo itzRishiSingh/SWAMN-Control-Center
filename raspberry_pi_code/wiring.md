@@ -41,8 +41,8 @@ RPi 40-pin Header (relevant pins):
    [22] GPIO25 ───→ Left  LEN
    [32] GPIO12 ───→ Left  RPWM (PWM0)
    [33] GPIO13 ───→ Left  LPWM (PWM1)
-   [16] GPIO23 ───→ Right REN
-   [29] GPIO5  ───→ Right LEN
+   [16] GPIO23 ───→ Right LEN
+   [29] GPIO5  ───→ Right REN
    [31] GPIO6  ───→ Right RPWM
    [37] GPIO26 ───→ Right LPWM
 ```

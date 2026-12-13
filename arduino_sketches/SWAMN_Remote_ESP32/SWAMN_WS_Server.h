@@ -31,7 +31,11 @@ public:
   void loop() {
     // 1. Accept pending TCP client
     if (srv.hasClient()) {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+      WiFiClient incoming = srv.accept();
+#else
       WiFiClient incoming = srv.available();
+#endif
       if (incoming) {
         incoming.setNoDelay(true);
         bool placed = false;
@@ -67,7 +71,7 @@ public:
   void broadcastText(const char *msg) {
     if (!msg) return;
     size_t len = strlen(msg);
-    if (len == 0 || len > 1024) return;
+    if (len == 0 || len > 2048) return;
     uint8_t hdr[4];
     size_t hLen = 0;
     hdr[0] = 0x81;  // FIN + text
@@ -117,8 +121,9 @@ private:
       if (req.endsWith("\r\n\r\n")) break;
       delay(1);
     }
-    int kPos = req.indexOf("Sec-WebSocket-Key:");
-    if (kPos < 0) kPos = req.indexOf("sec-websocket-key:");
+    String reqLower = req;
+    reqLower.toLowerCase();
+    int kPos = reqLower.indexOf("sec-websocket-key:");
     if (kPos < 0) {
       clients[idx].stop();
       return;
@@ -186,7 +191,12 @@ private:
         handshaked[idx] = false;
         return;
       }
-      if (plen > 2048) {
+      if ((opcode & 0x08) && plen > 125) {  // RFC 6455 Sec 5.5 control frames <= 125B
+        c.stop();
+        handshaked[idx] = false;
+        return;
+      }
+      if (plen > 4096) {
         c.stop();
         handshaked[idx] = false;
         return;
@@ -197,7 +207,7 @@ private:
         c.stop(); handshaked[idx] = false; return;
       }
 
-      static char payload[2049];
+      static char payload[4097];
       if (plen > 0 && !readExact(c, (uint8_t *)payload, plen)) {
         c.stop(); handshaked[idx] = false; return;
       }

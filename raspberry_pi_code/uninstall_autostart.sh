@@ -6,7 +6,7 @@
 echo "Stopping all SWAMN systemd services..."
 sudo systemctl stop 'swamn-*' 2>/dev/null || true
 
-SERVICES=(phone motor net gps camera oled)
+SERVICES=(phone motor net gps camera tile oled)
 for SVC in "${SERVICES[@]}"; do
     sudo systemctl stop "swamn-${SVC}.service" 2>/dev/null || true
     sudo systemctl disable "swamn-${SVC}.service" 2>/dev/null || true

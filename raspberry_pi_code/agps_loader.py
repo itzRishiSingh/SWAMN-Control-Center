@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """
 SWAMN AGPS Loader -- Assisted GPS for u-blox M10 / NEO-M8 / NEO-6M via UBX
 ==========================================================================
@@ -68,7 +68,7 @@ def build_ubx(cls, msg_id, payload):
 
 def build_mga_time():
     """Build UBX-MGA-INI-TIME_UTC packet (24B) with current UTC time for u-blox M10."""
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     # Payload format: type=0x10 (UTC time), version=0, ref=0, year(H), month(B), day(B), hour(B), min(B), sec(B), res=0, ns(I), tAccS(I), tAccNs(I)
     payload = struct.pack('<BBHHBBBBBBIII',
         0x10, 0x00, 0x0000,
@@ -99,8 +99,8 @@ def build_mga_pos(lat_deg=0.0, lon_deg=0.0, alt_m=0.0, pos_acc_m=20000.0):
 # ---------------------------------------------------------------------------
 
 def build_aid_ini(lat_deg=0.0, lon_deg=0.0, alt_m=0.0, pos_valid=False):
-    """Build UBX-AID-INI packet with current UTC time + optional position."""
-    now       = datetime.datetime.utcnow()
+    """Build UBX-AID-INI packet (48B payload) with current UTC time + optional position."""
+    now       = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     gps_epoch = datetime.datetime(1980, 1, 6, 0, 0, 0)
     delta     = now - gps_epoch
     gps_week  = delta.days // 7
@@ -121,13 +121,14 @@ def build_aid_ini(lat_deg=0.0, lon_deg=0.0, alt_m=0.0, pos_valid=False):
     pos_acc_cm = 100_000            if pos_valid else 0
     tm_cfg     = 0x0001             if pos_valid else 0x0000
 
-    payload = struct.pack('<iiiIHHIiIIiI',
+    payload = struct.pack('<iiiIHHIiIIiII',
         lat_scaled, lon_scaled, alt_cm, pos_acc_cm,
         tm_cfg, gps_week, tow_ms,
         0,    # towNs
         2,    # tAccMs (2ms -- NTP-synced Pi clock)
         0,    # tAccNs
         0,    # clkD
+        0,    # clkDAcc
         flags,
     )
     return build_ubx(0x0B, 0x01, payload)

@@ -1,13 +1,14 @@
 #!/bin/bash
 # =============================================================================
 #  SWAMN Raspberry Pi — install_autostart.sh
-#  Installs, enables, and starts all 5 SWAMN servers as systemd background services.
-#  All services will start automatically as soon as the Pi boots up:
+#  Installs, enables, and starts all 7 SWAMN background services via systemd:
 #    - swamn-phone.service  (port 5000) -> Mobile Ground Station Controller
 #    - swamn-motor.service  (port 5001) -> BTS7960 Motor Driver & RTH Watchdog
 #    - swamn-net.service    (port 5002) -> Continuous Rotation Net Servos
-#    - swamn-gps.service    (port 5003) -> NEO-6M GPS & Compass Service
+#    - swamn-gps.service    (port 5003) -> u-blox M10 GPS & QMC5883L Compass Service
 #    - swamn-camera.service (port 5004) -> Live Video MJPEG Streamer
+#    - swamn-tile.service   (port 5005) -> Offline Map Tile Cache Server
+#    - swamn-oled.service   (SPI0)      -> 0.96" 7-Pin SPI OLED Status Display
 # =============================================================================
 set -e
 
@@ -24,8 +25,10 @@ echo "  User:         $TARGET_USER"
 echo "  Directory:    $SCRIPT_DIR"
 echo "============================================================"
 
-# Ensure user belongs to hardware access groups (serial UART, I2C, SPI)
-sudo usermod -a -G dialout,i2c,spi "$TARGET_USER" 2>/dev/null || true
+# Ensure user belongs to hardware access groups (serial UART, I2C, SPI, GPIO, Video)
+for grp in dialout i2c spi gpio video; do
+    sudo usermod -a -G "$grp" "$TARGET_USER" 2>/dev/null || true
+done
 
 # Stop any manually running python instances to avoid port conflicts
 echo "[1/4] Clearing any manually running instances..."
@@ -33,12 +36,13 @@ pkill -f motor_server.py    2>/dev/null || true
 pkill -f net_server.py      2>/dev/null || true
 pkill -f gps_server.py      2>/dev/null || true
 pkill -f camera_server.py   2>/dev/null || true
+pkill -f tile_server.py     2>/dev/null || true
 pkill -f phone_controller.py 2>/dev/null || true
 pkill -f oled_display.py    2>/dev/null || true
 sleep 0.5
 
-SERVICES=(phone motor net gps camera oled)
-PORTS=(5000 5001 5002 5003 5004 0)
+SERVICES=(phone motor net gps camera tile oled)
+PORTS=(5000 5001 5002 5003 5004 5005 0)
 
 echo "[2/4] Generating systemd unit files..."
 for i in "${!SERVICES[@]}"; do
@@ -50,6 +54,8 @@ for i in "${!SERVICES[@]}"; do
         EXEC_CMD="/usr/bin/python3 ${SCRIPT_DIR}/phone_controller.py"
     elif [ "$SVC" == "oled" ]; then
         EXEC_CMD="/usr/bin/python3 ${SCRIPT_DIR}/oled_display.py"
+    elif [ "$SVC" == "tile" ]; then
+        EXEC_CMD="/usr/bin/python3 ${SCRIPT_DIR}/tile_server.py --port ${PORT}"
     else
         EXEC_CMD="/usr/bin/python3 ${SCRIPT_DIR}/${SVC}_server.py --port ${PORT}"
     fi
@@ -91,7 +97,7 @@ done
 
 echo ""
 echo "============================================================"
-echo "  ✓ All 5 SWAMN servers will now start AUTOMATICALLY on boot!"
+echo "  ✓ All 7 SWAMN services will now start AUTOMATICALLY on boot!"
 echo "============================================================"
 echo "Endpoints:"
 echo "  Phone UI:  http://$(hostname -I | awk '{print $1}'):5000"
@@ -99,6 +105,7 @@ echo "  Motor:     http://$(hostname -I | awk '{print $1}'):5001"
 echo "  Net Winch: http://$(hostname -I | awk '{print $1}'):5002"
 echo "  GPS/Comp:  http://$(hostname -I | awk '{print $1}'):5003"
 echo "  Camera:    http://$(hostname -I | awk '{print $1}'):5004"
+echo "  Tiles:     http://$(hostname -I | awk '{print $1}'):5005"
 echo ""
 echo "Status Commands:"
 echo "  Check all:         sudo systemctl status 'swamn-*'"

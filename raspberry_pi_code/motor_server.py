@@ -54,8 +54,8 @@ except ImportError:
 # Configuration & State
 # ---------------------------------------------------------------------------
 APP_DIR       = os.path.dirname(os.path.abspath(__file__))
-HOME_FILE     = os.path.join(APP_DIR, 'home.json')
-FAILSAFE_FILE = os.path.join(APP_DIR, 'failsafe.json')
+HOME_FILE     = os.environ.get('SWAMN_HOME_FILE') or os.path.join(APP_DIR, 'home.json')
+FAILSAFE_FILE = os.environ.get('SWAMN_FAILSAFE_FILE') or os.path.join(APP_DIR, 'failsafe.json')
 
 app = Flask(__name__)
 CORS(app)
@@ -120,6 +120,8 @@ KI            = 0.008
 
 # Use RLock so the same thread can re-acquire (e.g. nested helpers)
 state_lock       = threading.RLock()
+_mode_lock       = threading.RLock()
+_timed_drive_gen = 0
 rth_thread       = None
 rth_cancel_event = threading.Event()
 
@@ -143,11 +145,10 @@ _slew_lock      = threading.Lock()
 # ---------------------------------------------------------------------------
 # Telemetry (optional) — use home-relative path so any username works
 # ---------------------------------------------------------------------------
+_tele_db = os.environ.get('SWAMN_TELEMETRY_DB') or os.path.join(APP_DIR, 'motor_telemetry.db')
 _telemetry = None
 if _SHARED and TelemetryLogger:
     try:
-        import os as _os
-        _tele_db = _os.path.join(APP_DIR, 'motor_telemetry.db')
         _telemetry = TelemetryLogger(_tele_db)
     except Exception as _te:
         print(f"[WARN] TelemetryLogger init failed: {_te} — telemetry disabled.")
@@ -426,6 +427,7 @@ def haversine(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dphi = math.radians(lat2 - lat1)
     dlam = math.radians(lon2 - lon1)
     a    = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlam / 2) ** 2
+    a    = max(0.0, min(1.0, a))
     return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
@@ -453,10 +455,13 @@ def load_home() -> None:
         try:
             with open(HOME_FILE, 'r') as f:
                 data = json.load(f)
+            h_lat = data.get('lat')
+            h_lon = data.get('lon')
+            h_set = bool(data.get('set', False)) and (h_lat is not None and h_lon is not None)
             with state_lock:
-                state['home_lat'] = data.get('lat')
-                state['home_lon'] = data.get('lon')
-                state['home_set'] = data.get('set', False)
+                state['home_lat'] = float(h_lat) if h_lat is not None else None
+                state['home_lon'] = float(h_lon) if h_lon is not None else None
+                state['home_set'] = h_set
         except Exception as e:
             print(f"Error loading home: {e}")
 
@@ -604,20 +609,56 @@ def _extract_valid_gps(gps: dict | None) -> tuple[bool, float, float, float]:
     """Return (valid, lat, lon, heading_deg) from a GPS JSON dict."""
     if not isinstance(gps, dict):
         return False, 0.0, 0.0, 0.0
-    if gps.get('fix') is False:
+    if not gps.get('fix', False):
         return False, 0.0, 0.0, 0.0
-    lat = float(gps.get('smooth_lat', gps.get('lat', 0.0)) or 0.0)
-    lon = float(gps.get('smooth_lon', gps.get('lon', 0.0)) or 0.0)
-    if lat == 0.0 and lon == 0.0:
+    age_ms = gps.get('age_ms')
+    if age_ms is not None:
+        try:
+            age_val = int(age_ms)
+            if age_val < 0 or age_val > 5000:
+                return False, 0.0, 0.0, 0.0
+        except (TypeError, ValueError):
+            pass
+    try:
+        raw_lat = gps.get('smooth_lat')
+        if raw_lat is None or raw_lat == 0.0:
+            raw_lat = gps.get('lat', 0.0)
+        raw_lon = gps.get('smooth_lon')
+        if raw_lon is None or raw_lon == 0.0:
+            raw_lon = gps.get('lon', 0.0)
+        lat = float(raw_lat if raw_lat is not None else 0.0)
+        lon = float(raw_lon if raw_lon is not None else 0.0)
+        if not (math.isfinite(lat) and math.isfinite(lon)):
+            return False, 0.0, 0.0, 0.0
+        if lat == 0.0 and lon == 0.0:
+            return False, 0.0, 0.0, 0.0
+        sats = gps.get('sats')
+        hdop = gps.get('hdop')
+        if sats is not None and int(sats) < 4:
+            return False, 0.0, 0.0, 0.0
+        if hdop is not None and float(hdop) > 2.5:
+            return False, 0.0, 0.0, 0.0
+        hdg = gps.get('fused_heading_deg', gps.get('heading_deg', gps.get('heading', gps.get('track', 0.0))))
+        hdg_f = float(hdg if hdg is not None else 0.0)
+        if not math.isfinite(hdg_f):
+            hdg_f = 0.0
+        return True, lat, lon, hdg_f % 360.0
+    except (TypeError, ValueError):
         return False, 0.0, 0.0, 0.0
-    sats = gps.get('sats')
-    hdop = gps.get('hdop')
-    if sats is not None and int(sats) < 4:
-        return False, 0.0, 0.0, 0.0
-    if hdop is not None and float(hdop) > 2.5:
-        return False, 0.0, 0.0, 0.0
-    hdg = gps.get('fused_heading_deg', gps.get('heading_deg', gps.get('heading', gps.get('track', 0.0))))
-    return True, lat, lon, float(hdg or 0.0) % 360.0
+
+
+def _is_heading_usable(gps: dict | None) -> bool:
+    """Return True if compass is OK or GPS course-over-ground is active."""
+    if not isinstance(gps, dict):
+        return False
+    if gps.get('compass_ok') is False:
+        try:
+            spd = float(gps.get('speed_kmph') or 0.0)
+            crs = gps.get('gps_course_deg')
+            return spd > 0.5 and crs is not None
+        except (TypeError, ValueError):
+            return False
+    return True
 
 
 def _try_auto_home_from_gps(gps_url: str) -> None:
@@ -709,10 +750,17 @@ def watchdog_thread() -> None:
             and not estop_latched
             and not rth_active
         ):
-            print(f"Watchdog: Link lost for {link_rth_s} s - triggering RTH.")
-            with state_lock:
-                state['failsafe_reason'] = 'link_lost'
-            start_rth()
+            already_home = False
+            if home_lat is not None and home_lon is not None:
+                gps = _fetch_gps(gps_url)
+                valid, cur_lat, cur_lon, _ = _extract_valid_gps(gps)
+                if valid and haversine(cur_lat, cur_lon, home_lat, home_lon) <= STOP_DISTANCE:
+                    already_home = True
+            if not already_home:
+                print(f"Watchdog: Link lost for {link_rth_s} s - triggering RTH.")
+                with state_lock:
+                    state['failsafe_reason'] = 'link_lost'
+                start_rth()
             continue
 
         # 3. 5-Minute User-Command-Idle Auto-RTH failsafe (distance > 5m)
@@ -745,14 +793,24 @@ def watchdog_thread() -> None:
 # RTH Task
 # ---------------------------------------------------------------------------
 
-def rth_task() -> None:
+def _cancel_all_modes_locked() -> None:
+    """Atomically cancel all active autonomous modes under _mode_lock."""
+    with _mode_lock:
+        cancel_rth()
+        cancel_loiter()
+        cancel_patrol()
+        cancel_extra_mode()
+
+
+def rth_task(cancel_ev: threading.Event | None = None) -> None:
     """Autonomous Return-To-Home navigation loop.
 
     Uses pi_shared.PID for heading correction when available; falls back to
     a simple PI controller otherwise.  Prefers /gps/smooth (fused) data and
     falls back to /gps if the smooth endpoint is unavailable.
     """
-    global rth_cancel_event
+    if cancel_ev is None:
+        cancel_ev = rth_cancel_event
 
     # Instantiate PID controller once per RTH run
     _pid = (
@@ -771,79 +829,81 @@ def rth_task() -> None:
         state['rth_active'] = True
 
     print(f"RTH Started. Target: {target_lat}, {target_lon}")
+    my_thread = threading.current_thread()
+    last_loop_t = time.time()
 
     try:
-        while not rth_cancel_event.is_set():
+        while not cancel_ev.is_set():
+            if rth_thread is not my_thread:
+                break
             try:
-                # Prefer smooth/fused GPS; fall back to raw /gps
-                gps_data = None
-                for endpoint in (f"{gps_url}/gps/smooth", f"{gps_url}/gps"):
-                    try:
-                        resp = requests.get(endpoint, timeout=2)
-                        if resp.status_code == 200:
-                            gps_data = resp.json()
-                            break
-                    except Exception:
-                        continue
+                gps_data = _fetch_gps(gps_url)
+                if cancel_ev.is_set() or rth_thread is not my_thread:
+                    break
+                valid, current_lat, current_lon, heading = _extract_valid_gps(gps_data)
+                if not valid or not _is_heading_usable(gps_data):
+                    _zero_targets_internal()
+                    cancel_ev.wait(RTH_INTERVAL)
+                    last_loop_t = time.time()
+                    continue
 
-                if gps_data is None:
-                    raise RuntimeError("No GPS response from any endpoint")
+                now = time.time()
+                dt = max(0.05, min(2.0, now - last_loop_t))
+                last_loop_t = now
 
-                # Prefer smooth/fused fields; fall back to raw 'lat'/'lon' keys
-                current_lat = gps_data.get('smooth_lat',        gps_data.get('lat',   0.0))
-                current_lon = gps_data.get('smooth_lon',        gps_data.get('lon',   0.0))
-                heading     = gps_data.get('fused_heading_deg', gps_data.get('track', 0.0))
+                dist = haversine(current_lat, current_lon, target_lat, target_lon)
+                print(f"RTH: Dist={dist:.1f} m  Heading={heading:.1f} deg")
 
-                if current_lat != 0.0 and current_lon != 0.0:
-                    dist = haversine(current_lat, current_lon, target_lat, target_lon)
-                    print(f"RTH: Dist={dist:.1f} m  Heading={heading:.1f} deg")
+                if dist <= STOP_DISTANCE:
+                    print("RTH: Arrived at home.")
+                    break
 
-                    if dist <= STOP_DISTANCE:
-                        print("RTH: Arrived at home.")
+                target_bearing = calculate_bearing(
+                    current_lat, current_lon, target_lat, target_lon
+                )
+                err = signed_angle_error(target_bearing, heading)
+
+                # Distance-adaptive base speed
+                if dist > 20:
+                    base_speed = 60
+                elif dist > 5:
+                    base_speed = 40
+                else:
+                    base_speed = 20
+
+                # PID or fallback PI correction
+                if _pid is not None:
+                    correction = _pid.compute(err, dt)
+                else:
+                    integral_error += err * dt
+                    integral_error  = max(-500.0, min(500.0, integral_error))
+                    correction      = (KP * err) + (KI * integral_error)
+
+                left  = max(-100.0, min(100.0, base_speed + correction))
+                right = max(-100.0, min(100.0, base_speed - correction))
+
+                # Set slew targets directly (avoids resetting watchdog timer
+                # via set_motors() which touches last_command_time)
+                with state_lock:
+                    if cancel_ev.is_set() or rth_thread is not my_thread:
                         break
+                    state['left_target']  = left
+                    state['right_target'] = right
 
-                    target_bearing = calculate_bearing(
-                        current_lat, current_lon, target_lat, target_lon
-                    )
-                    err = signed_angle_error(target_bearing, heading)
-
-                    # Distance-adaptive base speed
-                    if dist > 20:
-                        base_speed = 60
-                    elif dist > 5:
-                        base_speed = 40
-                    else:
-                        base_speed = 20
-
-                    # PID or fallback PI correction
-                    if _pid is not None:
-                        correction = _pid.compute(err, RTH_INTERVAL)
-                    else:
-                        integral_error += err * RTH_INTERVAL
-                        integral_error  = max(-500.0, min(500.0, integral_error))
-                        correction      = (KP * err) + (KI * integral_error)
-
-                    left  = max(-100.0, min(100.0, base_speed + correction))
-                    right = max(-100.0, min(100.0, base_speed - correction))
-
-                    # Set slew targets directly (avoids resetting watchdog timer
-                    # via set_motors() which touches last_command_time)
-                    with state_lock:
-                        state['left_target']  = left
-                        state['right_target'] = right
-
-                    if _telemetry:
-                        _telemetry.log('rth', left, right)
+                if _telemetry:
+                    _telemetry.log('rth', left, right)
 
             except Exception as e:
                 print(f"RTH error: {e}")
+                _zero_targets_internal()
 
-            rth_cancel_event.wait(RTH_INTERVAL)
+            cancel_ev.wait(RTH_INTERVAL)
 
     finally:
-        _zero_targets_internal()
         with state_lock:
-            state['rth_active'] = False
+            if rth_thread is my_thread:
+                _zero_targets_internal()
+                state['rth_active'] = False
         print("RTH finished / cancelled.")
 
 
@@ -855,44 +915,69 @@ def start_rth() -> bool:
     Returns:
         True if RTH was started or already running, False if home is not set.
     """
-    global rth_thread, rth_cancel_event
+    global rth_thread, rth_cancel_event, _timed_drive_gen
 
-    with state_lock:
-        if not state['home_set']:
-            return False
-        if state['rth_active']:
-            return True
-        state['estop_latched'] = False
+    with _mode_lock:
+        with state_lock:
+            if not state['home_set'] or state['home_lat'] is None or state['home_lon'] is None:
+                return False
+            if state['rth_active'] and rth_thread is not None and rth_thread.is_alive():
+                return True
+            state['estop_latched'] = False
+            _timed_drive_gen += 1
 
-    cancel_loiter()
-    cancel_patrol()
-    cancel_extra_mode()
+        cancel_loiter()
+        cancel_patrol()
+        cancel_extra_mode()
 
-    rth_cancel_event.clear()
-    rth_thread = threading.Thread(target=rth_task, daemon=True, name="rth_task")
-    rth_thread.start()
-    return True
+        with state_lock:
+            state['rth_active'] = True
+        rth_cancel_event = threading.Event()
+        ev = rth_cancel_event
+        rth_thread = threading.Thread(target=rth_task, args=(ev,), daemon=True, name="rth_task")
+        rth_thread.start()
+        return True
 
 
 def cancel_rth() -> None:
     """Signal the RTH thread to stop and wait up to 2 s for it to exit."""
     global rth_cancel_event
 
-    with state_lock:
-        if not state['rth_active']:
+    with _mode_lock:
+        t = rth_thread
+        with state_lock:
+            active = state['rth_active']
+        if not active and not (t is not None and t.is_alive()):
             return
 
-    rth_cancel_event.set()
-    if rth_thread and rth_thread is not threading.current_thread():
-        rth_thread.join(timeout=2.0)
+        rth_cancel_event.set()
+        if t and t is not threading.current_thread():
+            t.join(timeout=2.0)
+        with state_lock:
+            state['rth_active'] = False
 
 
 # ---------------------------------------------------------------------------
 # Geofence Monitor Thread
 # ---------------------------------------------------------------------------
 
+def _handle_geofence_breach() -> None:
+    """Respond to a geofence breach: trigger RTH if home is set, else halt all motors."""
+    with state_lock:
+        state['failsafe_reason'] = 'geofence'
+        home_ok = bool(state['home_set'] and state['home_lat'] is not None and state['home_lon'] is not None)
+    if home_ok and start_rth():
+        return
+    # No home set (or RTH could not start): stop autonomous modes & halt motors
+    cancel_loiter()
+    cancel_patrol()
+    cancel_extra_mode()
+    _hard_zero_slew()
+
+
 def geofence_monitor_thread() -> None:
-    """Poll geofence state every 3 s and trigger RTH on breach if geofence_rth is active."""
+    """Poll geofence state every 3 s and trigger RTH (or halt) on breach if geofence_rth is active."""
+    local_breached = False
     while True:
         time.sleep(3)
         try:
@@ -906,6 +991,9 @@ def geofence_monitor_thread() -> None:
                 gf_lon       = state['geofence_lon']
                 gf_rad       = state['geofence_radius']
 
+            if not local_active:
+                local_breached = False
+
             if rth_active or estop or not geofence_rth:
                 continue
 
@@ -913,22 +1001,24 @@ def geofence_monitor_thread() -> None:
             if local_active:
                 gps = _fetch_gps(gps_url)
                 valid, cur_lat, cur_lon, _ = _extract_valid_gps(gps)
-                if valid and haversine(cur_lat, cur_lon, gf_lat, gf_lon) > gf_rad:
-                    print("Geofence breach (local)! Triggering RTH.")
-                    with state_lock:
-                        state['failsafe_reason'] = 'geofence'
-                    start_rth()
-                    continue
+                if valid:
+                    dist = haversine(cur_lat, cur_lon, gf_lat, gf_lon)
+                    hyst = min(2.0, gf_rad * 0.05)
+                    if dist > gf_rad:
+                        local_breached = True
+                        print(f"Geofence breach (local, {dist:.1f}m > {gf_rad:.1f}m)! Triggering failsafe.")
+                        _handle_geofence_breach()
+                        continue
+                    elif local_breached and dist <= max(0.0, gf_rad - hyst):
+                        local_breached = False
 
             # 2. Also poll gps_server /geofence/status
             r = requests.get(f"{gps_url}/geofence/status", timeout=2)
             d = r.json()
 
             if d.get('active') and not d.get('inside', True):
-                print("Geofence breach! Triggering RTH.")
-                with state_lock:
-                    state['failsafe_reason'] = 'geofence'
-                start_rth()
+                print("Geofence breach! Triggering failsafe.")
+                _handle_geofence_breach()
 
         except Exception:
             pass  # network errors are expected; keep looping silently
@@ -953,7 +1043,7 @@ def _fetch_gps(gps_url: str) -> dict | None:
     return None
 
 
-def loiter_task() -> None:
+def loiter_task(cancel_ev: threading.Event | None = None) -> None:
     """Virtual Anchor — hold position within loiter_radius metres.
 
     The boat idles when within the dead-zone radius. If it drifts outside,
@@ -961,7 +1051,8 @@ def loiter_task() -> None:
     nudge it back on track, then idles again.  Very tight PID tuning keeps
     motor pulses short so the boat doesn't overshoot its anchor point.
     """
-    global loiter_cancel_event
+    if cancel_ev is None:
+        cancel_ev = loiter_cancel_event
 
     _pid = (
         PID(kp=0.8, ki=0.003, kd=0.10, output_limit=45, integral_limit=300)
@@ -978,63 +1069,77 @@ def loiter_task() -> None:
         state['loiter_active'] = True
 
     print(f"[LOITER] Virtual Anchor set at {anchor_lat:.6f}, {anchor_lon:.6f}  radius={radius}m")
+    my_thread = threading.current_thread()
+    last_loop_t = time.time()
 
     try:
-        while not loiter_cancel_event.is_set():
+        while not cancel_ev.is_set():
+            if loiter_thread is not my_thread:
+                break
             gps = _fetch_gps(gps_url)
+            if cancel_ev.is_set() or loiter_thread is not my_thread:
+                break
+            valid, cur_lat, cur_lon, heading = _extract_valid_gps(gps)
 
-            if gps is not None:
-                cur_lat = gps.get('smooth_lat', gps.get('lat',   0.0))
-                cur_lon = gps.get('smooth_lon', gps.get('lon',   0.0))
-                heading = gps.get('fused_heading_deg', gps.get('track', 0.0))
+            if valid and _is_heading_usable(gps):
+                now = time.time()
+                dt = max(0.05, min(2.0, now - last_loop_t))
+                last_loop_t = now
 
-                if cur_lat != 0.0 and cur_lon != 0.0:
-                    drift = haversine(cur_lat, cur_lon, anchor_lat, anchor_lon)
+                drift = haversine(cur_lat, cur_lon, anchor_lat, anchor_lon)
+
+                with state_lock:
+                    state['loiter_drift_m'] = round(drift, 2)
+
+                if drift > radius:
+                    # Steer back toward anchor
+                    bearing = calculate_bearing(cur_lat, cur_lon, anchor_lat, anchor_lon)
+                    err     = signed_angle_error(bearing, heading)
+
+                    # Speed scales with drift: max 40% at 10 m, min 15% within radius+1m
+                    base_speed = max(15.0, min(40.0, drift * 4.0))
+
+                    if _pid:
+                        correction = _pid.compute(err, dt)
+                    else:
+                        integral_error += err * dt
+                        integral_error  = max(-300.0, min(300.0, integral_error))
+                        correction      = 0.8 * err + 0.003 * integral_error
+
+                    left  = max(-100.0, min(100.0, base_speed + correction))
+                    right = max(-100.0, min(100.0, base_speed - correction))
 
                     with state_lock:
-                        state['loiter_drift_m'] = round(drift, 2)
+                        if cancel_ev.is_set() or loiter_thread is not my_thread:
+                            break
+                        state['left_target']  = left
+                        state['right_target'] = right
 
-                    if drift > radius:
-                        # Steer back toward anchor
-                        bearing = calculate_bearing(cur_lat, cur_lon, anchor_lat, anchor_lon)
-                        err     = signed_angle_error(bearing, heading)
+                    if _telemetry:
+                        _telemetry.log('loiter', left, right,
+                                       f'drift={drift:.1f}m')
 
-                        # Speed scales with drift: max 40% at 10 m, min 15% within radius+1m
-                        base_speed = max(15.0, min(40.0, drift * 4.0))
+                    print(f"[LOITER] Drift {drift:.1f}m → correcting  "
+                          f"L={left:.0f} R={right:.0f}")
+                else:
+                    # Inside dead zone — idle and reset PID to avoid stale integral/derivative kick
+                    if _pid:
+                        _pid.reset()
+                    integral_error = 0.0
+                    _zero_targets_internal()
 
-                        if _pid:
-                            correction = _pid.compute(err, LOITER_INTERVAL)
-                        else:
-                            integral_error += err * LOITER_INTERVAL
-                            integral_error  = max(-300.0, min(300.0, integral_error))
-                            correction      = 0.8 * err + 0.003 * integral_error
+            else:
+                _zero_targets_internal()
+                last_loop_t = time.time()
 
-                        left  = max(-100.0, min(100.0, base_speed + correction))
-                        right = max(-100.0, min(100.0, base_speed - correction))
-
-                        with state_lock:
-                            state['left_target']  = left
-                            state['right_target'] = right
-
-                        if _telemetry:
-                            _telemetry.log('loiter', left, right,
-                                           f'drift={drift:.1f}m')
-
-                        print(f"[LOITER] Drift {drift:.1f}m → correcting  "
-                              f"L={left:.0f} R={right:.0f}")
-                    else:
-                        # Inside dead zone — idle
-                        with state_lock:
-                            state['left_target']  = 0
-                            state['right_target'] = 0
-
-            loiter_cancel_event.wait(LOITER_INTERVAL)
+            cancel_ev.wait(LOITER_INTERVAL)
 
     finally:
-        _zero_targets_internal()
         with state_lock:
-            state['loiter_active']  = False
-            state['loiter_drift_m'] = 0.0
+            if loiter_thread is my_thread:
+                _zero_targets_internal()
+                state['loiter_active']  = False
+                state['loiter_drift_m'] = 0.0
         print("[LOITER] Virtual Anchor released.")
 
 
@@ -1043,37 +1148,46 @@ def start_loiter(lat: float, lon: float, radius: float = 2.0) -> bool:
 
     Cancels any active RTH, Patrol, or extra autonomous mode before engaging.
     """
-    global loiter_thread, loiter_cancel_event
+    global loiter_thread, loiter_cancel_event, _timed_drive_gen
 
-    cancel_rth()
-    cancel_patrol()
-    cancel_extra_mode()
+    with _mode_lock:
+        cancel_rth()
+        cancel_patrol()
+        cancel_extra_mode()
+        cancel_loiter()
 
-    with state_lock:
-        if state['loiter_active']:
-            cancel_loiter()
-        state['estop_latched'] = False
-        state['loiter_lat']    = lat
-        state['loiter_lon']    = lon
-        state['loiter_radius'] = radius
+        with state_lock:
+            state['estop_latched'] = False
+            state['loiter_lat']    = lat
+            state['loiter_lon']    = lon
+            state['loiter_radius'] = radius
+            state['loiter_active'] = True
+            _timed_drive_gen += 1
 
-    loiter_cancel_event.clear()
-    loiter_thread = threading.Thread(target=loiter_task, daemon=True, name="loiter")
-    loiter_thread.start()
-    return True
+        loiter_cancel_event = threading.Event()
+        ev = loiter_cancel_event
+        loiter_thread = threading.Thread(target=loiter_task, args=(ev,), daemon=True, name="loiter")
+        loiter_thread.start()
+        return True
 
 
 def cancel_loiter() -> None:
     """Signal the Loiter thread to stop and wait up to 2 s."""
     global loiter_cancel_event
 
-    with state_lock:
-        if not state['loiter_active']:
+    with _mode_lock:
+        t = loiter_thread
+        with state_lock:
+            active = state['loiter_active']
+        if not active and not (t is not None and t.is_alive()):
             return
 
-    loiter_cancel_event.set()
-    if loiter_thread and loiter_thread is not threading.current_thread():
-        loiter_thread.join(timeout=2.0)
+        loiter_cancel_event.set()
+        if t and t is not threading.current_thread():
+            t.join(timeout=2.0)
+        with state_lock:
+            state['loiter_active']  = False
+            state['loiter_drift_m'] = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -1100,6 +1214,8 @@ def _compute_grid_patrol(corners: list, spacing_m: float = 8.0) -> list:
     if len(corners) < 2:
         return corners   # degenerate
 
+    spacing_m = max(1.0, float(spacing_m))
+
     ref_lat = sum(c['lat'] for c in corners) / len(corners)
     ref_lon = sum(c['lon'] for c in corners) / len(corners)
 
@@ -1122,36 +1238,42 @@ def _compute_grid_patrol(corners: list, spacing_m: float = 8.0) -> list:
     waypoints = []
     y         = min_y
     left_to_right = True
+    y_coords = []
+    while y <= max_y + 0.01:
+        y_coords.append(y)
+        y += spacing_m
+    if not y_coords or (max_y - y_coords[-1]) > 0.5:
+        y_coords.append(max_y)
 
-    while y <= max_y + spacing_m:
+    for row_y in y_coords:
         if left_to_right:
             x_start, x_end = min_x, max_x
         else:
             x_start, x_end = max_x, min_x
 
         waypoints.append({
-            'lat': ref_lat + y / METERS_PER_DEG_LAT,
+            'lat': ref_lat + row_y / METERS_PER_DEG_LAT,
             'lon': ref_lon + x_start / METERS_PER_DEG_LON,
         })
         waypoints.append({
-            'lat': ref_lat + y / METERS_PER_DEG_LAT,
+            'lat': ref_lat + row_y / METERS_PER_DEG_LAT,
             'lon': ref_lon + x_end / METERS_PER_DEG_LON,
         })
 
         left_to_right = not left_to_right
-        y += spacing_m
 
     return waypoints
 
 
-def patrol_task() -> None:
+def patrol_task(cancel_ev: threading.Event | None = None) -> None:
     """Waypoint / Grid Patrol — drive sequentially through waypoints.
 
     Supports optional continuous looping (patrol_loop), custom cruise speed
     (patrol_speed), arrival radius (patrol_arrival_radius), and automatic RTH
     upon normal completion (patrol_rth_after).
     """
-    global patrol_cancel_event
+    if cancel_ev is None:
+        cancel_ev = patrol_cancel_event
 
     _pid = (
         PID(kp=1.0, ki=0.005, kd=0.12, output_limit=55, integral_limit=400)
@@ -1175,11 +1297,14 @@ def patrol_task() -> None:
         f"[PATROL] Starting patrol — {len(waypoints)} waypoints "
         f"(loop={loop_patrol}, rth_after={rth_after}, speed={patrol_speed:.0f}%, rad={arrival_radius:.1f}m)."
     )
+    my_thread = threading.current_thread()
 
     completed_normally = False
     try:
         idx = 0
-        while not patrol_cancel_event.is_set() and len(waypoints) > 0:
+        while not cancel_ev.is_set() and len(waypoints) > 0:
+            if patrol_thread is not my_thread:
+                break
             if idx >= len(waypoints):
                 if loop_patrol:
                     idx = 0
@@ -1195,23 +1320,31 @@ def patrol_task() -> None:
             with state_lock:
                 state['patrol_index'] = idx
 
+            if _pid:
+                _pid.reset()
+            integral_error = 0.0
+            last_loop_t = time.time()
+
             print(f"[PATROL] Waypoint {idx+1}/{len(waypoints)}: "
                   f"{target_lat:.6f}, {target_lon:.6f}")
 
-            while not patrol_cancel_event.is_set():
+            while not cancel_ev.is_set():
+                if patrol_thread is not my_thread:
+                    break
                 gps = _fetch_gps(gps_url)
+                if cancel_ev.is_set() or patrol_thread is not my_thread:
+                    break
+                valid, cur_lat, cur_lon, heading = _extract_valid_gps(gps)
 
-                if gps is None:
-                    patrol_cancel_event.wait(PATROL_INTERVAL)
+                if not valid or not _is_heading_usable(gps):
+                    _zero_targets_internal()
+                    cancel_ev.wait(PATROL_INTERVAL)
+                    last_loop_t = time.time()
                     continue
 
-                cur_lat = gps.get('smooth_lat', gps.get('lat',   0.0))
-                cur_lon = gps.get('smooth_lon', gps.get('lon',   0.0))
-                heading = gps.get('fused_heading_deg', gps.get('track', 0.0))
-
-                if cur_lat == 0.0 and cur_lon == 0.0:
-                    patrol_cancel_event.wait(PATROL_INTERVAL)
-                    continue
+                now = time.time()
+                dt = max(0.05, min(2.0, now - last_loop_t))
+                last_loop_t = now
 
                 dist = haversine(cur_lat, cur_lon, target_lat, target_lon)
 
@@ -1222,12 +1355,12 @@ def patrol_task() -> None:
                 bearing = calculate_bearing(cur_lat, cur_lon, target_lat, target_lon)
                 err     = signed_angle_error(bearing, heading)
 
-                base_speed = patrol_speed if dist > 10 else max(20.0, patrol_speed * 0.5)
+                base_speed = patrol_speed if dist > 10 else min(patrol_speed, max(15.0, patrol_speed * 0.5))
 
                 if _pid:
-                    correction = _pid.compute(err, PATROL_INTERVAL)
+                    correction = _pid.compute(err, dt)
                 else:
-                    integral_error += err * PATROL_INTERVAL
+                    integral_error += err * dt
                     integral_error  = max(-400.0, min(400.0, integral_error))
                     correction      = 1.0 * err + 0.005 * integral_error
 
@@ -1235,6 +1368,8 @@ def patrol_task() -> None:
                 right = max(-100.0, min(100.0, base_speed - correction))
 
                 with state_lock:
+                    if cancel_ev.is_set() or patrol_thread is not my_thread:
+                        break
                     state['left_target']  = left
                     state['right_target'] = right
 
@@ -1242,20 +1377,29 @@ def patrol_task() -> None:
                     _telemetry.log('patrol', left, right,
                                    f'wp={idx+1} dist={dist:.1f}m')
 
-                patrol_cancel_event.wait(PATROL_INTERVAL)
+                cancel_ev.wait(PATROL_INTERVAL)
 
             idx += 1
 
     finally:
-        _zero_targets_internal()
         with state_lock:
-            state['patrol_active'] = False
-            state['patrol_index']  = 0
-            home_set_now           = state['home_set']
-            estop_now              = state['estop_latched']
+            is_owner = (patrol_thread is my_thread)
+            if is_owner:
+                _zero_targets_internal()
+                state['patrol_active'] = False
+                state['patrol_index']  = 0
+            home_set_now = state['home_set']
+            estop_now    = state['estop_latched']
         print("[PATROL] Patrol complete / cancelled.")
 
-    if completed_normally and rth_after and home_set_now and not estop_now:
+    if (
+        is_owner
+        and completed_normally
+        and not cancel_ev.is_set()
+        and rth_after
+        and home_set_now
+        and not estop_now
+    ):
         print("[PATROL] Mission complete with rth_after=True — triggering RTH.")
         start_rth()
 
@@ -1271,44 +1415,56 @@ def start_patrol(
 
     Cancels any active RTH, Loiter, or extra autonomous mode first.
     """
-    global patrol_thread, patrol_cancel_event
+    global patrol_thread, patrol_cancel_event, _timed_drive_gen
 
     if len(waypoints) < 1:
         return False
 
-    cancel_rth()
-    cancel_loiter()
-    cancel_extra_mode()
+    with _mode_lock:
+        cancel_rth()
+        cancel_loiter()
+        cancel_extra_mode()
+        cancel_patrol()
 
-    with state_lock:
-        eff_rth = bool(state['mission_rth']) if rth_after is None else bool(rth_after)
-        eff_spd = float(PATROL_SPEED) if speed is None else max(15.0, min(100.0, float(speed)))
-        eff_rad = float(PATROL_ARRIVAL) if arrival_radius is None else max(1.0, min(50.0, float(arrival_radius)))
-        state['estop_latched']         = False
-        state['patrol_waypoints']      = waypoints
-        state['patrol_total']          = len(waypoints)
-        state['patrol_loop']           = bool(loop)
-        state['patrol_rth_after']      = eff_rth
-        state['patrol_speed']          = eff_spd
-        state['patrol_arrival_radius'] = eff_rad
+        with state_lock:
+            eff_rth = bool(state['mission_rth']) if rth_after is None else bool(rth_after)
+            eff_spd = float(PATROL_SPEED) if speed is None else max(15.0, min(100.0, float(speed)))
+            eff_rad = float(PATROL_ARRIVAL) if arrival_radius is None else max(1.0, min(50.0, float(arrival_radius)))
+            state['estop_latched']         = False
+            state['patrol_waypoints']      = waypoints
+            state['patrol_total']          = len(waypoints)
+            state['patrol_index']          = 0
+            state['patrol_loop']           = bool(loop)
+            state['patrol_rth_after']      = eff_rth
+            state['patrol_speed']          = eff_spd
+            state['patrol_arrival_radius'] = eff_rad
+            state['patrol_active']         = True
+            _timed_drive_gen += 1
 
-    patrol_cancel_event.clear()
-    patrol_thread = threading.Thread(target=patrol_task, daemon=True, name="patrol")
-    patrol_thread.start()
-    return True
+        patrol_cancel_event = threading.Event()
+        ev = patrol_cancel_event
+        patrol_thread = threading.Thread(target=patrol_task, args=(ev,), daemon=True, name="patrol")
+        patrol_thread.start()
+        return True
 
 
 def cancel_patrol() -> None:
     """Signal the Patrol thread to stop and wait up to 2 s."""
     global patrol_cancel_event
 
-    with state_lock:
-        if not state['patrol_active']:
+    with _mode_lock:
+        t = patrol_thread
+        with state_lock:
+            active = state['patrol_active']
+        if not active and not (t is not None and t.is_alive()):
             return
 
-    patrol_cancel_event.set()
-    if patrol_thread and patrol_thread is not threading.current_thread():
-        patrol_thread.join(timeout=2.0)
+        patrol_cancel_event.set()
+        if t and t is not threading.current_thread():
+            t.join(timeout=2.0)
+        with state_lock:
+            state['patrol_active'] = False
+            state['patrol_index']  = 0
 
 
 # ---------------------------------------------------------------------------
@@ -1326,18 +1482,26 @@ def _get_current_heading(gps_url: str) -> float | None:
             if resp.status_code != 200:
                 continue
             d = resp.json()
+            if d.get('compass_ok') is False:
+                spd = float(d.get('speed_kmph') or 0.0)
+                crs = d.get('gps_course_deg')
+                if not (spd > 0.5 and crs is not None and d.get('fix')):
+                    continue
             for key in ('fused_heading_deg', 'heading_deg', 'heading', 'track'):
                 val = d.get(key)
                 if val is not None:
-                    return float(val) % 360.0
+                    val_f = float(val)
+                    if math.isfinite(val_f):
+                        return val_f % 360.0
         except Exception:
             continue
     return None
 
 
-def extra_task() -> None:
+def extra_task(cancel_ev: threading.Event | None = None) -> None:
     """Background control loop for hdg_hold, cruise, and orbit modes."""
-    global extra_cancel_event
+    if cancel_ev is None:
+        cancel_ev = extra_cancel_event
 
     _pid = (
         PID(kp=1.0, ki=0.005, kd=0.12, output_limit=55, integral_limit=400)
@@ -1351,9 +1515,13 @@ def extra_task() -> None:
         gps_url  = state['gps_url']
 
     print(f"[NAV-EXTRA] Started mode={mode}")
+    my_thread = threading.current_thread()
+    last_loop_t = time.time()
 
     try:
-        while not extra_cancel_event.is_set():
+        while not cancel_ev.is_set():
+            if extra_thread is not my_thread:
+                break
             with state_lock:
                 mode         = state['extra_mode']
                 hold_heading = float(state['hold_heading'])
@@ -1363,17 +1531,23 @@ def extra_task() -> None:
                 orbit_rad    = float(state['orbit_radius'])
                 orbit_cw     = int(state['orbit_cw'])
 
+            now = time.time()
+            dt = max(0.05, min(2.0, now - last_loop_t))
+            last_loop_t = now
+
             if mode in ('hdg_hold', 'cruise'):
                 cur_hdg = _get_current_heading(gps_url)
+                if cancel_ev.is_set() or extra_thread is not my_thread:
+                    break
                 if cur_hdg is not None:
                     err = signed_angle_error(hold_heading, cur_hdg)
                     if mode == 'hdg_hold' and speed <= 0.0 and abs(err) < 4.0:
                         left, right = 0.0, 0.0
                     else:
                         if _pid:
-                            correction = _pid.compute(err, EXTRA_INTERVAL)
+                            correction = _pid.compute(err, dt)
                         else:
-                            integral_error += err * EXTRA_INTERVAL
+                            integral_error += err * dt
                             integral_error  = max(-400.0, min(400.0, integral_error))
                             correction      = 1.0 * err + 0.005 * integral_error
                         if speed <= 0.0:
@@ -1382,15 +1556,21 @@ def extra_task() -> None:
                         right = max(-100.0, min(100.0, speed - correction))
 
                     with state_lock:
+                        if cancel_ev.is_set() or extra_thread is not my_thread:
+                            break
                         state['left_target']  = left
                         state['right_target'] = right
                     if _telemetry:
                         _telemetry.log(mode, left, right, f'hdg={hold_heading:.1f}')
+                else:
+                    _zero_targets_internal()
 
             elif mode == 'orbit' and orbit_lat is not None and orbit_lon is not None:
                 gps = _fetch_gps(gps_url)
+                if cancel_ev.is_set() or extra_thread is not my_thread:
+                    break
                 valid, cur_lat, cur_lon, cur_hdg = _extract_valid_gps(gps)
-                if valid:
+                if valid and _is_heading_usable(gps):
                     dist          = haversine(cur_lat, cur_lon, orbit_lat, orbit_lon)
                     b_to_center   = calculate_bearing(cur_lat, cur_lon, orbit_lat, orbit_lon)
                     b_from_center = (b_to_center + 180.0) % 360.0
@@ -1406,31 +1586,36 @@ def extra_task() -> None:
 
                     err = signed_angle_error(target_bearing, cur_hdg)
                     if _pid:
-                        correction = _pid.compute(err, EXTRA_INTERVAL)
+                        correction = _pid.compute(err, dt)
                     else:
-                        integral_error += err * EXTRA_INTERVAL
+                        integral_error += err * dt
                         integral_error  = max(-400.0, min(400.0, integral_error))
                         correction      = 1.0 * err + 0.005 * integral_error
 
                     left  = max(-100.0, min(100.0, speed + correction))
                     right = max(-100.0, min(100.0, speed - correction))
                     with state_lock:
+                        if cancel_ev.is_set() or extra_thread is not my_thread:
+                            break
                         state['hold_heading'] = round(target_bearing, 1)
                         state['left_target']  = left
                         state['right_target'] = right
                     if _telemetry:
                         _telemetry.log('orbit', left, right, f'd={dist:.1f}m r={orbit_rad:.1f}m')
+                else:
+                    _zero_targets_internal()
 
             else:
                 break
 
-            extra_cancel_event.wait(EXTRA_INTERVAL)
+            cancel_ev.wait(EXTRA_INTERVAL)
 
     finally:
-        _zero_targets_internal()
         with state_lock:
-            state['extra_mode']   = 'none'
-            state['hold_heading'] = 0.0
+            if extra_thread is my_thread:
+                _zero_targets_internal()
+                state['extra_mode']   = 'none'
+                state['hold_heading'] = 0.0
         print("[NAV-EXTRA] Stopped.")
 
 
@@ -1444,43 +1629,49 @@ def start_extra_mode(
     cw: int = 1,
 ) -> bool:
     """Start hdg_hold, cruise, or orbit mode, cancelling conflicting modes."""
-    global extra_thread, extra_cancel_event
+    global extra_thread, extra_cancel_event, _timed_drive_gen
 
-    cancel_rth()
-    cancel_loiter()
-    cancel_patrol()
-    cancel_extra_mode()
+    with _mode_lock:
+        cancel_rth()
+        cancel_loiter()
+        cancel_patrol()
+        cancel_extra_mode()
 
-    with state_lock:
-        state['estop_latched'] = False
-        state['extra_mode']    = mode
-        state['hold_heading']  = float(heading) % 360.0
-        state['extra_speed']   = max(0.0, min(100.0, float(speed)))
-        state['orbit_lat']     = lat
-        state['orbit_lon']     = lon
-        state['orbit_radius']  = max(3.0, min(200.0, float(radius)))
-        state['orbit_cw']      = 1 if cw >= 0 else -1
+        with state_lock:
+            state['estop_latched'] = False
+            state['extra_mode']    = mode
+            state['hold_heading']  = float(heading) % 360.0
+            state['extra_speed']   = max(0.0, min(100.0, float(speed)))
+            state['orbit_lat']     = lat
+            state['orbit_lon']     = lon
+            state['orbit_radius']  = max(3.0, min(200.0, float(radius)))
+            state['orbit_cw']      = 1 if cw >= 0 else -1
+            _timed_drive_gen += 1
 
-    extra_cancel_event.clear()
-    extra_thread = threading.Thread(target=extra_task, daemon=True, name=f"extra_{mode}")
-    extra_thread.start()
-    return True
+        extra_cancel_event = threading.Event()
+        ev = extra_cancel_event
+        extra_thread = threading.Thread(target=extra_task, args=(ev,), daemon=True, name=f"extra_{mode}")
+        extra_thread.start()
+        return True
 
 
 def cancel_extra_mode() -> None:
     """Signal any active extra autonomous mode to exit and wait up to 2 s."""
     global extra_cancel_event
 
-    with state_lock:
-        if state['extra_mode'] == 'none':
+    with _mode_lock:
+        t = extra_thread
+        with state_lock:
+            active = (state['extra_mode'] != 'none')
+        if not active and not (t is not None and t.is_alive()):
             return
 
-    extra_cancel_event.set()
-    if extra_thread and extra_thread is not threading.current_thread():
-        extra_thread.join(timeout=2.0)
-    with state_lock:
-        state['extra_mode']   = 'none'
-        state['hold_heading'] = 0.0
+        extra_cancel_event.set()
+        if t and t is not threading.current_thread():
+            t.join(timeout=2.0)
+        with state_lock:
+            state['extra_mode']   = 'none'
+            state['hold_heading'] = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -1524,16 +1715,19 @@ def drive():
     try:
         left  = float(p['left'])  if 'left'  in p else None
         right = float(p['right']) if 'right' in p else None
+        if (left is not None and not math.isfinite(left)) or (right is not None and not math.isfinite(right)):
+            raise ValueError("non-finite")
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid left or right parameter"}), 400
 
     if left is None or right is None:
         return jsonify({"error": "Missing left or right parameter"}), 400
 
-    cancel_rth()
-    cancel_loiter()
-    cancel_patrol()
-    cancel_extra_mode()
+    _cancel_all_modes_locked()
+
+    global _timed_drive_gen
+    with state_lock:
+        _timed_drive_gen += 1
 
     _mark_user_command(clear_estop=True, clear_fs_reason=True)
     l_out, r_out = _apply_trim(left, right)
@@ -1549,6 +1743,8 @@ def drive_timed():
         left  = float(p['left'])  if 'left'  in p else None
         right = float(p['right']) if 'right' in p else None
         ms    = int(p['ms'])      if 'ms'    in p else None
+        if (left is not None and not math.isfinite(left)) or (right is not None and not math.isfinite(right)):
+            raise ValueError("non-finite")
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid left, right, or ms parameter"}), 400
 
@@ -1558,17 +1754,22 @@ def drive_timed():
     if ms <= 0 or ms > 30_000:
         return jsonify({"error": "ms must be between 1 and 30000"}), 400
 
-    cancel_rth()
-    cancel_loiter()
-    cancel_patrol()
-    cancel_extra_mode()
+    _cancel_all_modes_locked()
     _mark_user_command(clear_estop=True, clear_fs_reason=True)
 
     l_out, r_out = _apply_trim(left, right)
 
+    global _timed_drive_gen
+    with state_lock:
+        _timed_drive_gen += 1
+        my_gen = _timed_drive_gen
+
     def _timed_drive():
         set_motors(l_out, r_out)
         time.sleep(ms / 1000.0)
+        with state_lock:
+            if _timed_drive_gen != my_gen:
+                return
         set_motors(0, 0)
 
     threading.Thread(target=_timed_drive, daemon=True, name="drive_timed").start()
@@ -1585,10 +1786,10 @@ def stop():
     estop_arg = p.get('estop')
     estop_on  = _parse_bool(estop_arg, False)
 
-    cancel_rth()
-    cancel_loiter()
-    cancel_patrol()
-    cancel_extra_mode()
+    _cancel_all_modes_locked()
+    global _timed_drive_gen
+    with state_lock:
+        _timed_drive_gen += 1
     set_motors(0, 0)
 
     if estop_on:
@@ -1609,10 +1810,10 @@ def stop():
 @app.route('/estop', methods=['GET', 'POST'])
 def estop_latch_route():
     """Explicit E-STOP endpoint — halts motors and latches estop_latched=True."""
-    cancel_rth()
-    cancel_loiter()
-    cancel_patrol()
-    cancel_extra_mode()
+    _cancel_all_modes_locked()
+    global _timed_drive_gen
+    with state_lock:
+        _timed_drive_gen += 1
     set_motors(0, 0)
     with state_lock:
         state['estop_latched']      = True
@@ -1646,6 +1847,8 @@ def home_set():
     try:
         lat = float(p['lat']) if 'lat' in p else None
         lon = float(p['lon']) if 'lon' in p else None
+        if (lat is not None and not math.isfinite(lat)) or (lon is not None and not math.isfinite(lon)):
+            raise ValueError("non-finite")
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid lat/lon parameter"}), 400
 
@@ -1717,25 +1920,32 @@ def loiter_start():
         radius = float(p.get('radius', 2.0))
         lat    = float(p['lat']) if 'lat' in p else None
         lon    = float(p['lon']) if 'lon' in p else None
+        if not math.isfinite(radius) or radius <= 0:
+            raise ValueError("invalid radius")
+        if (lat is not None and not math.isfinite(lat)) or (lon is not None and not math.isfinite(lon)):
+            raise ValueError("non-finite")
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid loiter parameters"}), 400
 
     with state_lock:
-        gps_url = state['gps_url']
+        gps_url    = state['gps_url']
+        gen_before = _timed_drive_gen
 
     samples_count = 1
     if lat is None or lon is None:
         samples_lat = []
         samples_lon = []
-        for _ in range(5):
+        for i in range(5):
+            with state_lock:
+                if _timed_drive_gen != gen_before or state['estop_latched']:
+                    return jsonify({"error": "Loiter aborted by newer stop/drive/mode command"}), 409
             gps = _fetch_gps(gps_url)
-            if gps is not None:
-                slat = gps.get('smooth_lat', gps.get('lat', 0.0))
-                slon = gps.get('smooth_lon', gps.get('lon', 0.0))
-                if slat != 0.0 or slon != 0.0:
-                    samples_lat.append(slat)
-                    samples_lon.append(slon)
-            time.sleep(0.6)
+            valid, slat, slon, _ = _extract_valid_gps(gps)
+            if valid:
+                samples_lat.append(slat)
+                samples_lon.append(slon)
+            if i < 4:
+                time.sleep(0.6)
 
         if not samples_lat:
             return jsonify({"error": "No GPS fix — cannot drop anchor. Wait for satellite lock."}), 503
@@ -1745,8 +1955,12 @@ def loiter_start():
         samples_count = len(samples_lat)
         print(f"[LOITER] Anchor averaged from {samples_count} GPS samples → {lat:.7f}, {lon:.7f}")
 
-    _mark_user_command(clear_estop=True, clear_fs_reason=True)
-    start_loiter(lat, lon, radius)
+    with _mode_lock:
+        with state_lock:
+            if _timed_drive_gen != gen_before or state['estop_latched']:
+                return jsonify({"error": "Loiter aborted by newer stop/drive/mode command"}), 409
+        _mark_user_command(clear_estop=True, clear_fs_reason=True)
+        start_loiter(lat, lon, radius)
     return jsonify({
         "status":     "ok",
         "message":    "Virtual Anchor engaged",
@@ -1804,24 +2018,48 @@ def patrol_start():
         waypoints = []
         for wp in raw_wps:
             try:
-                waypoints.append({'lat': float(wp['lat']), 'lon': float(wp['lon'])})
+                w_lat = float(wp['lat'])
+                w_lon = float(wp['lon'])
+                if not (math.isfinite(w_lat) and math.isfinite(w_lon)):
+                    raise ValueError("non-finite")
+                waypoints.append({'lat': w_lat, 'lon': w_lon})
             except (KeyError, TypeError, ValueError):
-                return jsonify({"error": "Each waypoint must have numeric lat and lon"}), 400
+                return jsonify({"error": "Each waypoint must have finite numeric lat and lon"}), 400
         if len(waypoints) < 1:
             return jsonify({"error": "Need at least 1 waypoint"}), 400
     elif 'corners' in body:
-        corners = body['corners']
-        if not isinstance(corners, list) or len(corners) < 2:
+        raw_corners = body['corners']
+        if not isinstance(raw_corners, list) or len(raw_corners) < 2:
             return jsonify({"error": "Need at least 2 corners"}), 400
-        spacing_m = float(body.get('spacing_m', 8.0))
+        corners = []
+        for c in raw_corners:
+            try:
+                c_lat = float(c['lat'])
+                c_lon = float(c['lon'])
+                if not (math.isfinite(c_lat) and math.isfinite(c_lon)):
+                    raise ValueError("non-finite")
+                corners.append({'lat': c_lat, 'lon': c_lon})
+            except (KeyError, TypeError, ValueError):
+                return jsonify({"error": "Each corner must have finite numeric lat and lon"}), 400
+        try:
+            spacing_m = float(body.get('spacing_m', 8.0))
+            if not math.isfinite(spacing_m) or spacing_m <= 0:
+                raise ValueError("spacing_m must be > 0")
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid spacing_m (must be positive number)"}), 400
         waypoints = _compute_grid_patrol(corners, spacing_m)
     else:
         return jsonify({"error": "Provide 'waypoints' list or 'corners' list"}), 400
 
-    loop_flag   = _parse_bool(body.get('loop'), False)
-    rth_after   = _parse_bool(body['rth_after']) if 'rth_after' in body and body['rth_after'] is not None else None
-    speed_val   = float(body['speed']) if 'speed' in body and body['speed'] is not None else None
-    arrival_rad = float(body['arrival_radius']) if 'arrival_radius' in body and body['arrival_radius'] is not None else None
+    loop_flag = _parse_bool(body.get('loop'), False)
+    rth_after = _parse_bool(body['rth_after']) if 'rth_after' in body and body['rth_after'] is not None else None
+    try:
+        speed_val   = float(body['speed']) if 'speed' in body and body['speed'] is not None else None
+        arrival_rad = float(body['arrival_radius']) if 'arrival_radius' in body and body['arrival_radius'] is not None else None
+        if (speed_val is not None and not math.isfinite(speed_val)) or (arrival_rad is not None and not math.isfinite(arrival_rad)):
+            raise ValueError("non-finite")
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid patrol speed or arrival_radius"}), 400
 
     _mark_user_command(clear_estop=True, clear_fs_reason=True)
     ok = start_patrol(
@@ -1902,21 +2140,31 @@ def failsafe_route():
     is_write = (request.method == 'POST') or any(k in p for k in cfg_keys)
 
     if is_write:
+        try:
+            new_idle = max(0, min(86400, int(float(p['idle_rth_s'])))) if 'idle_rth_s' in p else None
+            new_link = max(0, min(86400, int(float(p['link_rth_s'])))) if 'link_rth_s' in p else None
+            new_trim = round(max(-20.0, min(20.0, float(p['trim']))), 1) if 'trim' in p else None
+            new_cr   = round(max(10.0, min(100.0, float(p['cruise_speed']))), 1) if 'cruise_speed' in p else None
+            if (new_trim is not None and not math.isfinite(new_trim)) or (new_cr is not None and not math.isfinite(new_cr)):
+                raise ValueError("non-finite")
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid failsafe parameter value"}), 400
+
         with state_lock:
-            if 'idle_rth_s' in p:
-                state['idle_rth_s'] = max(0, min(86400, int(float(p['idle_rth_s']))))
-            if 'link_rth_s' in p:
-                state['link_rth_s'] = max(0, min(86400, int(float(p['link_rth_s']))))
+            if new_idle is not None:
+                state['idle_rth_s'] = new_idle
+            if new_link is not None:
+                state['link_rth_s'] = new_link
             if 'auto_home' in p:
                 state['auto_home'] = _parse_bool(p['auto_home'], state['auto_home'])
             if 'mission_rth' in p:
                 state['mission_rth'] = _parse_bool(p['mission_rth'], state['mission_rth'])
             if 'geofence_rth' in p:
                 state['geofence_rth'] = _parse_bool(p['geofence_rth'], state['geofence_rth'])
-            if 'trim' in p:
-                state['trim'] = round(max(-20.0, min(20.0, float(p['trim']))), 1)
-            if 'cruise_speed' in p:
-                state['cruise_speed'] = round(max(10.0, min(100.0, float(p['cruise_speed']))), 1)
+            if new_trim is not None:
+                state['trim'] = new_trim
+            if new_cr is not None:
+                state['cruise_speed'] = new_cr
         save_failsafe()
         _mark_user_command(clear_estop=False, clear_fs_reason=False)
     else:
@@ -1944,7 +2192,10 @@ def trim_route():
         with state_lock:
             return jsonify({"status": "ok", "trim": state['trim']})
     try:
-        val = round(max(-20.0, min(20.0, float(raw))), 1)
+        raw_f = float(raw)
+        if not math.isfinite(raw_f):
+            raise ValueError("non-finite")
+        val = round(max(-20.0, min(20.0, raw_f)), 1)
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid trim val (expected -20..20)"}), 400
 
@@ -1976,6 +2227,8 @@ def heading_hold_route():
     else:
         try:
             deg_num = float(deg_raw)
+            if not math.isfinite(deg_num):
+                raise ValueError("non-finite")
         except (TypeError, ValueError):
             return jsonify({"error": "Invalid deg parameter"}), 400
         if deg_num < 0:
@@ -1987,6 +2240,8 @@ def heading_hold_route():
 
     try:
         speed = float(p.get('speed', 0.0))
+        if not math.isfinite(speed):
+            raise ValueError("non-finite")
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid speed parameter"}), 400
     speed = max(0.0, min(100.0, speed))
@@ -2017,6 +2272,8 @@ def cruise_route():
 
     try:
         speed = float(p.get('speed', default_speed))
+        if not math.isfinite(speed):
+            raise ValueError("non-finite")
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid speed parameter"}), 400
 
@@ -2035,7 +2292,10 @@ def cruise_route():
             return jsonify({"error": "Compass/GPS heading unavailable"}), 503
     else:
         try:
-            target_deg = float(deg_raw) % 360.0
+            deg_f = float(deg_raw)
+            if not math.isfinite(deg_f):
+                raise ValueError("non-finite")
+            target_deg = deg_f % 360.0
         except (TypeError, ValueError):
             return jsonify({"error": "Invalid deg parameter"}), 400
 
@@ -2068,9 +2328,23 @@ def orbit_route():
     try:
         lat    = float(p['lat']) if 'lat' in p and str(p['lat']).strip() != '' else None
         lon    = float(p['lon']) if 'lon' in p and str(p['lon']).strip() != '' else None
-        radius = max(3.0, min(200.0, float(p.get('radius', 10.0))))
-        speed  = max(15.0, min(100.0, float(p.get('speed', 40.0))))
-        cw     = int(p.get('cw', 1))
+        raw_r  = float(p.get('radius', 10.0))
+        raw_s  = float(p.get('speed', 40.0))
+        if not (math.isfinite(raw_r) and math.isfinite(raw_s)):
+            raise ValueError("non-finite")
+        if (lat is not None and not math.isfinite(lat)) or (lon is not None and not math.isfinite(lon)):
+            raise ValueError("non-finite")
+        radius = max(3.0, min(200.0, raw_r))
+        speed  = max(15.0, min(100.0, raw_s))
+        cw_raw = p.get('cw', 1)
+        if isinstance(cw_raw, bool):
+            cw = 1 if cw_raw else -1
+        elif str(cw_raw).strip().lower() in ('false', 'ccw', '0', '-1', 'no'):
+            cw = -1
+        elif str(cw_raw).strip().lower() in ('true', 'cw', '1', 'yes'):
+            cw = 1
+        else:
+            cw = 1 if int(cw_raw) > 0 else -1
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid orbit parameters"}), 400
 
@@ -2110,7 +2384,12 @@ def geofence_set_route():
     try:
         lat    = float(p['lat']) if 'lat' in p and str(p['lat']).strip() != '' else None
         lon    = float(p['lon']) if 'lon' in p and str(p['lon']).strip() != '' else None
-        radius = max(5.0, min(5000.0, float(p.get('radius', 50.0))))
+        raw_r  = float(p.get('radius', 50.0))
+        if not math.isfinite(raw_r):
+            raise ValueError("non-finite")
+        if (lat is not None and not math.isfinite(lat)) or (lon is not None and not math.isfinite(lon)):
+            raise ValueError("non-finite")
+        radius = max(5.0, min(5000.0, raw_r))
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid geofence parameters"}), 400
 
@@ -2157,8 +2436,13 @@ def geofence_off_route():
     with state_lock:
         state['geofence_active'] = False
         state['geofence_rth']    = False
+        gps_url = state['gps_url']
     save_failsafe()
     _mark_user_command(clear_estop=False, clear_fs_reason=False)
+    try:
+        requests.get(f"{gps_url}/geofence/off", timeout=1.5)
+    except Exception:
+        pass
     return jsonify({"status": "ok", "active": False, "geofence_rth": False})
 
 
@@ -2285,7 +2569,7 @@ if __name__ == '__main__':
     threading.Thread(target=geofence_monitor_thread, daemon=True, name="geofence_monitor").start()
 
     if _telemetry:
-        print("Telemetry logging active: /home/swamnctrl/motor_telemetry.db")
+        print(f"Telemetry logging active: {_tele_db}")
     else:
         print("Telemetry disabled (pi_shared not installed).")
 

@@ -127,33 +127,80 @@ def find_controller_path(override: str | None) -> Path:
 #  Main — patch defaults and launch
 # ─────────────────────────────────────────────────────────────────────────────
 
-def main():
-    args = parse_args()
-
-    # Build effective URL map
+def build_pi_urls(
+    rpi_ip: str | None = None,
+    motor_url: str | None = None,
+    net_url: str | None = None,
+    gps_url: str | None = None,
+    camera_url: str | None = None,
+) -> dict[str, str]:
+    """Build effective Raspberry Pi service URLs from defaults and CLI overrides."""
     urls = dict(RPI_URLS)
 
-    # Apply --rpi-ip override (rebuilds all port-based URLs)
-    if args.rpi_ip:
-        base = args.rpi_ip.rstrip("/")
+    if rpi_ip:
+        base = rpi_ip.strip()
+        for scheme in ("http://", "https://"):
+            if base.lower().startswith(scheme):
+                base = base[len(scheme):]
+                break
+        base = base.rstrip("/")
         urls["motor_url"]  = f"http://{base}:5001"
         urls["net_url"]    = f"http://{base}:5002"
         urls["gps_url"]    = f"http://{base}:5003"
         urls["camera_url"] = f"http://{base}:5004"
 
-    # Apply individual URL overrides
     for key, flag_val in [
-        ("motor_url",  args.motor_url),
-        ("net_url",    args.net_url),
-        ("gps_url",    args.gps_url),
-        ("camera_url", args.camera_url),
+        ("motor_url",  motor_url),
+        ("net_url",    net_url),
+        ("gps_url",    gps_url),
+        ("camera_url", camera_url),
     ]:
         if flag_val:
-            urls[key] = flag_val
+            urls[key] = flag_val.strip().rstrip("/")
+
+    return urls
+
+
+def apply_pi_patches(scc, urls: dict[str, str]) -> None:
+    """Patch both DEFAULT_CONFIG and load_config() so Pi URLs take effect even when swamn_config.json exists."""
+    for key, val in urls.items():
+        scc.DEFAULT_CONFIG[key] = val
+
+    orig_load_config = getattr(scc, "_orig_load_config", scc.load_config)
+    scc._orig_load_config = orig_load_config
+
+    def _pi_load_config():
+        cfg = orig_load_config()
+        cfg.update(urls)
+        return cfg
+
+    scc.load_config = _pi_load_config
+    scc._PI_MODE = True
+
+    orig_init = getattr(scc.SwamnControlCenter, "_orig_pi_init", scc.SwamnControlCenter.__init__)
+    scc.SwamnControlCenter._orig_pi_init = orig_init
+
+    def _pi_init(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        self.setWindowTitle("SWAMN Control Center  v4.1 — Raspberry Pi Mode")
+
+    scc.SwamnControlCenter.__init__ = _pi_init
+
+
+def main():
+    args = parse_args()
+    urls = build_pi_urls(
+        rpi_ip=args.rpi_ip,
+        motor_url=args.motor_url,
+        net_url=args.net_url,
+        gps_url=args.gps_url,
+        camera_url=args.camera_url,
+    )
 
     # Resolve controller path and add to sys.path
     ctrl_path = find_controller_path(args.controller_path)
-    sys.path.insert(0, str(ctrl_path))
+    if str(ctrl_path) not in sys.path:
+        sys.path.insert(0, str(ctrl_path))
 
     print("=" * 58)
     print("  SWAMN Control Center — Raspberry Pi Mode")
@@ -168,16 +215,9 @@ def main():
         print("  AP ESP32 → (none — RPi connects to AP directly)")
     print("=" * 58)
 
-    # ── Monkey-patch DEFAULT_CONFIG before the module initialises the UI ──
+    # ── Patch DEFAULT_CONFIG & load_config before the module initialises the UI ──
     import swamn_control_center as scc  # type: ignore  (path added dynamically above)
-
-    # Update the module-level DEFAULT_CONFIG dict with RPi URLs
-    for key, val in urls.items():
-        scc.DEFAULT_CONFIG[key] = val
-
-    # Also patch the window title so it's clear this is Pi mode
-    _orig_title = "SWAMN Control Center"
-    scc._PI_MODE = True  # optional flag scripts can check
+    apply_pi_patches(scc, urls)
 
     # ── Launch the existing app unchanged ──────────────────────────────
     scc.main()

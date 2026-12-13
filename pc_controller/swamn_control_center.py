@@ -390,7 +390,7 @@ def load_config():
     if not CONFIG_PATH.exists():
         return DEFAULT_CONFIG.copy()
     try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
         cfg  = DEFAULT_CONFIG.copy(); cfg.update(data); return cfg
     except Exception:
         return DEFAULT_CONFIG.copy()
@@ -659,25 +659,29 @@ def _load_logo_pixmap(size: int = 44, radius: int = 10) -> QPixmap:
 
 
 def is_valid_ip_url(url: str) -> bool:
-    """True only if url looks like http://<ip>[:port] with a non-placeholder host."""
+    """True if url is http(s)://<ipv4-or-hostname>[:port] with a non-placeholder host."""
     if not url:
         return False
     u = url.strip()
-    if not u.startswith("http://") and not u.startswith("https://"):
+    if not (u.startswith("http://") or u.startswith("https://")):
         return False
-    host = u.split("://", 1)[1].split("/", 1)[0].split(":", 1)[0]
+    parsed = urllib.parse.urlparse(u)
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host == "0.0.0.0":
+        return False
     parts = host.split(".")
-    if len(parts) != 4:
+    if len(parts) == 4:
+        try:
+            nums = [int(p) for p in parts]
+            return all(0 <= n <= 255 for n in nums)
+        except ValueError:
+            # Allow hostnames like a.b.c.local, reject IP placeholders like 192.168.x.y
+            if any(p in ("x", "y", "z", "*") for p in parts):
+                return False
+            return all(bool(p) and not p.startswith("-") and not p.endswith("-") for p in parts)
+    if any(ch.isspace() for ch in host):
         return False
-    try:
-        nums = [int(p) for p in parts]
-    except ValueError:
-        return False
-    if not all(0 <= n <= 255 for n in nums):
-        return False
-    if host == "0.0.0.0":
-        return False
-    return True
+    return host == "localhost" or "." in host
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -692,6 +696,7 @@ def distance_m(a, b):
     lat2, lon2 = map(math.radians, b)
     dlat, dlon = lat2 - lat1, lon2 - lon1
     h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+    h = min(1.0, max(0.0, h))
     return 6_371_000.0 * 2.0 * math.atan2(math.sqrt(h), math.sqrt(1.0 - h))
 
 
@@ -745,7 +750,7 @@ def save_path_to_file(points, name=None):
 
 def load_path_from_file(filepath):
     """Load a list of (lat, lon) tuples from a saved JSON file."""
-    data = json.loads(Path(filepath).read_text(encoding="utf-8"))
+    data = json.loads(Path(filepath).read_text(encoding="utf-8-sig"))
     points = []
     for p in data.get("points", []):
         try:
@@ -1076,6 +1081,7 @@ class SwamnControlCenter(QMainWindow):
 
         self.mode               = MODE_MANUAL
         self.autopilot_running  = False
+        self._autopilot_gen     = 0
         self.path_points: list  = []
         self.path_name          = ""
         self.target_index       = 0
@@ -1335,6 +1341,7 @@ class SwamnControlCenter(QMainWindow):
         self._status_bar_widgets: dict = {}
         for name, short in [
             ("Motor Controller",  "Motor"),
+            ("Servo / Net Winch", "Net"),
             ("GPS + Compass",     "GPS"),
             ("Camera Control",    "Camera"),
             ("WiFi Access Point", "AP"),
@@ -2304,6 +2311,7 @@ function updatePath(points) {{
 
 var _swamn_first_fix   = true;
 var _swamn_acc_circle  = null;
+var _swamn_acc_m       = null;
 
 function qualityColor(q) {{
   return {{excellent:'#10b981',good:'#60a5fa',marginal:'#f59e0b',poor:'#ef4444',no_fix:'#6b7280'}}[q] || '#6b7280';
@@ -2313,6 +2321,10 @@ function updateGpsQuality(acc_m, quality) {{
   var ql = document.getElementById('hud-qual');
   if (el) {{ el.textContent = acc_m.toFixed(1) + ' m'; el.style.color = qualityColor(quality); }}
   if (ql) {{ ql.textContent = quality.replace('_',' '); ql.style.color = qualityColor(quality); }}
+}}
+function updateAccuracy(acc_m, quality) {{
+  _swamn_acc_m = (typeof acc_m === 'number' && !isNaN(acc_m)) ? acc_m : null;
+  updateGpsQuality(Number(acc_m) || 0, quality || 'no_fix');
 }}
 
 function updateBoat(lat, lon, heading_deg, speed_kmph) {{
@@ -2537,15 +2549,21 @@ if (demoStopBtn) {{
         self._update_map_path()
         threading.Thread(target=self._push_waypoints, daemon=True).start()
 
-    def _push_waypoints(self):
+    def _push_waypoints(self, pts_snapshot=None):
+        base = self._url("gps_url")
+        if not is_valid_ip_url(base):
+            return
+        pts = list(pts_snapshot) if pts_snapshot is not None else list(self.path_points)
         try:
-            pts_dict = {"points": [{"lat": p[0], "lon": p[1]} for p in self.path_points]}
-            base = self._url("gps_url")
+            pts_list = [{"lat": p[0], "lon": p[1]} for p in pts]
             url = _build_url(base, "/waypoints")
-            requests.post(url, json=pts_dict, timeout=2.0)
+            resp = requests.post(url, json=pts_list, timeout=2.0)
+            if resp.status_code == 400:
+                resp = requests.post(url, json={"points": pts_list}, timeout=2.0)
+            resp.raise_for_status()
             self._log("Waypoints pushed to bot.", SUCCESS)
         except Exception as exc:
-            pass
+            self._log(f"Waypoint push skipped/failed: {exc}", WARN)
 
     def _on_motor_telemetry(self, data):
         self._motor_online = True
@@ -2638,6 +2656,11 @@ if (demoStopBtn) {{
         if boat_rth and not self.rth_active:
             self.rth_active = True
             if self.mode != MODE_RTH:
+                if self.mode == MODE_RECORD:
+                    threading.Thread(target=self._gps_stop_record, daemon=True).start()
+                if self.autopilot_running:
+                    self.autopilot_running = False
+                    self._autopilot_gen += 1
                 self.mode = MODE_RTH
                 self._on_mode_changed(MODE_RTH)
         elif not boat_rth and self.rth_active and self.mode == MODE_RTH:
@@ -2932,6 +2955,7 @@ if (demoStopBtn) {{
         self._apply_failsafe_patch({"mission_rth": bool(checked)}, f"🏠 Mission-End Auto-RTH {'ENABLED' if checked else 'DISABLED'}.")
 
     def _on_patrol_rth_toggled(self, checked: bool):
+        self._rt_rth = bool(checked)
         if hasattr(self, "_fs_mission_rth_cb") and self._fs_mission_rth_cb.isChecked() != checked:
             self._fs_mission_rth_cb.blockSignals(True)
             self._fs_mission_rth_cb.setChecked(checked)
@@ -2953,12 +2977,14 @@ if (demoStopBtn) {{
             motor_base = self._url("motor_url")
             gps_base = self._url("gps_url")
             ok = False
-            try:
-                http_get_or_post(motor_base, "/geofence/set", params={"lat": lat, "lon": lon, "radius": radius}, timeout=2.5)
-                http_post_json(motor_base, "/failsafe", payload={"geofence_rth": True}, timeout=2.0)
-                ok = True
-            except Exception:
-                pass
+            if is_valid_ip_url(motor_base):
+                try:
+                    res = http_get_or_post(motor_base, "/geofence/set", params={"lat": lat, "lon": lon, "radius": radius}, timeout=2.5)
+                    if not (isinstance(res, dict) and (res.get("status") == "error" or res.get("ok") is False)):
+                        http_post_json(motor_base, "/failsafe", payload={"geofence_rth": True}, timeout=2.0)
+                        ok = True
+                except Exception:
+                    pass
             if is_valid_ip_url(gps_base):
                 try:
                     http_json(gps_base, "/geofence/set", {"lat": lat, "lon": lon, "radius": radius}, timeout=2.0)
@@ -2980,14 +3006,21 @@ if (demoStopBtn) {{
         self._map_js("clearGeofence();")
         def _do():
             motor_base = self._url("motor_url")
-            try:
-                http_get_or_post(motor_base, "/geofence/off", timeout=2.5)
-            except Exception:
-                pass
-            try:
-                http_post_json(motor_base, "/failsafe", payload={"geofence_rth": False}, timeout=2.0)
-            except Exception:
-                pass
+            gps_base = self._url("gps_url")
+            if is_valid_ip_url(motor_base):
+                try:
+                    http_get_or_post(motor_base, "/geofence/off", timeout=2.5)
+                except Exception:
+                    pass
+                try:
+                    http_post_json(motor_base, "/failsafe", payload={"geofence_rth": False}, timeout=2.0)
+                except Exception:
+                    pass
+            if is_valid_ip_url(gps_base):
+                try:
+                    http_get_or_post(gps_base, "/geofence/off", timeout=2.0)
+                except Exception:
+                    pass
             def _ui():
                 self._fs_state["geofence_active"] = False
                 self._fs_state["geofence_rth"] = False
@@ -3102,7 +3135,10 @@ if (demoStopBtn) {{
                 try:
                     d = http_json(base, "/failsafe", timeout=1.5)
                     def _pop():
-                        if not dlg.isVisible():
+                        try:
+                            if not dlg.isVisible():
+                                return
+                        except RuntimeError:
                             return
                         if "idle_rth_s" in d and idle_cb.findData(int(d["idle_rth_s"])) >= 0:
                             idle_cb.setCurrentIndex(idle_cb.findData(int(d["idle_rth_s"])))
@@ -3164,6 +3200,9 @@ if (demoStopBtn) {{
         def _do():
             try:
                 res = http_get_or_post(base, "/heading_hold", params=params, payload=params, timeout=2.5)
+                if isinstance(res, dict) and (res.get("status") == "error" or res.get("ok") is False):
+                    self._log(f"Heading Hold failed: {res.get('error', res)}", DANGER)
+                    return
                 hdg = res.get("hold_heading", res.get("deg", params["deg"]))
                 self._log(f"🧭 Heading Hold active (target={hdg}°, speed={spd}%).", SUCCESS)
             except Exception as exc:
@@ -3178,7 +3217,10 @@ if (demoStopBtn) {{
         params = {"speed": spd}
         def _do():
             try:
-                http_get_or_post(base, "/cruise", params=params, payload=params, timeout=2.5)
+                res = http_get_or_post(base, "/cruise", params=params, payload=params, timeout=2.5)
+                if isinstance(res, dict) and (res.get("status") == "error" or res.get("ok") is False):
+                    self._log(f"Straight Cruise failed: {res.get('error', res)}", DANGER)
+                    return
                 self._log(f"🚢 Straight Cruise engaged at {spd}%.", SUCCESS)
             except Exception as exc:
                 self._log(f"Straight Cruise failed: {exc}", DANGER)
@@ -3197,7 +3239,10 @@ if (demoStopBtn) {{
             params["lon"] = anchor[1]
         def _do():
             try:
-                http_get_or_post(base, "/orbit", params=params, payload=params, timeout=2.5)
+                res = http_get_or_post(base, "/orbit", params=params, payload=params, timeout=2.5)
+                if isinstance(res, dict) and (res.get("status") == "error" or res.get("ok") is False):
+                    self._log(f"Orbit failed: {res.get('error', res)}", DANGER)
+                    return
                 self._log(f"🌀 Orbit engaged (radius={rad:.1f} m, speed={spd}%).", SUCCESS)
             except Exception as exc:
                 self._log(f"Orbit failed: {exc}", DANGER)
@@ -3236,7 +3281,7 @@ if (demoStopBtn) {{
             self._push_waypoints()
             try:
                 res = http_post_json(motor_base, "/patrol", payload=payload, timeout=5.0)
-                if res.get("status") == "ok":
+                if res.get("status") == "ok" or res.get("ok") is True:
                     n = res.get("waypoints", len(wps))
                     self._log(
                         f"🚀 Boat Patrol launched ({n} WPs, loop={loop_flag}, auto-RTH={rth_flag}, speed={spd:.0f}%).",
@@ -3476,13 +3521,14 @@ if (demoStopBtn) {{
         pts   = getattr(self, "path_points", [])
 
         # ── Mode badge ────────────────────────────────────────────────────
+        mode_upper = str(mode).upper()
         mode_colours = {
             "MANUAL":  (DIM,      "● MANUAL"),
             "RECORD":  ("#ef4444", "⏺ RECORDING"),
             "REPLAY":  ("#10b981", "▶ AUTOPILOT"),
             "RTH":     ("#f59e0b", "⚡ RTH ACTIVE"),
         }
-        mc, ml = mode_colours.get(str(mode), (DIM, f"● {mode}"))
+        mc, ml = mode_colours.get(mode_upper, (DIM, f"● {mode_upper}"))
         self._ap_mode_badge.setText(ml)
         self._ap_mode_badge.setStyleSheet(
             f"color:{mc};background:{CARD};border:1px solid {mc};"
@@ -3494,10 +3540,10 @@ if (demoStopBtn) {{
         if hdg is not None:
             self._ap_compass_rose.setText(self._compass_rose_str(hdg))
             self._ap_heading_deg.setText(f"{hdg:.0f}°")
-            src_txt = {"mag": "🧲 magnetometer", "gps": "📡 GPS course"}.get(src, f"? {src}")
+            src_txt = {"fused": "🧭 fused (mag+GPS)", "mag": "🧲 magnetometer", "gps": "📡 GPS course"}.get(src, f"? {src}")
             self._ap_heading_src.setText(f"source: {src_txt}")
             self._ap_heading_src.setStyleSheet(
-                f"color:{'#10b981' if src == 'mag' else '#f59e0b'};font-size:11px;"
+                f"color:{'#10b981' if src in ('mag', 'fused') else '#f59e0b'};font-size:11px;"
             )
         else:
             self._ap_compass_rose.setText("N\n|\nW—+—E\n|\nS")
@@ -3601,7 +3647,7 @@ if (demoStopBtn) {{
                 "background:#052e16;color:#10b981;border:1px solid #10b981;"
                 "border-radius:8px;padding:10px;font-size:13px;font-weight:700;"
             )
-        elif str(mode) == "RECORD":
+        elif mode_upper == "RECORD":
             self._ap_rth_banner.setText("  ⏺ RECORDING PATH — Bot position captured every 2 s")
             self._ap_rth_banner.setStyleSheet(
                 "background:#450a0a;color:#ef4444;border:1px solid #ef4444;"
@@ -3628,6 +3674,10 @@ if (demoStopBtn) {{
              "GET /drive?left=N&right=N   N = -100..100\n"
              "GET /stop  |  GET /patrol  |  GET /rth\n"
              "GET /status → {device, left, right, ip, ms_since_command}"),
+            ("Servo / Net Winch", "net_url",
+             "Dual continuous-rotation servo net winch\n"
+             "GET /net?cmd=expand|contract|stop\n"
+             "GET /status → {device, state, phase, ip}"),
             ("GPS + Compass",  "gps_url",
              "NEO-6M GPS + QMC5883L Magnetometer\n"
              "GET /gps/smooth → {fix, lat, lon, sats, hdop, speed_kmph}\n"
@@ -3693,6 +3743,7 @@ if (demoStopBtn) {{
         self._ip_fields: dict = {}
         for lbl, key in [
             ("Motor Controller  (tank drive)",    "motor_url"),
+            ("Net Winch  (servo control)",        "net_url"),
             ("GPS + Compass  (navigation)",       "gps_url"),
             ("Camera Control  (JPEG capture)",    "camera_url"),
             ("WiFi Access Point  (AP mast)",      "ap_url"),
@@ -3954,9 +4005,9 @@ if (demoStopBtn) {{
             def _bg():
                 try:
                     data = http_json(base, "/compass/calibrate", params, timeout=3.0)
-                    QTimer.singleShot(0, lambda d=data: on_done(True, d))
+                    self.signals.ui_task.emit(lambda d=data: on_done(True, d))
                 except Exception as exc:
-                    QTimer.singleShot(0, lambda e=str(exc): on_done(False, e))
+                    self.signals.ui_task.emit(lambda e=str(exc): on_done(False, e))
             threading.Thread(target=_bg, daemon=True).start()
 
         def _set_spin_btn(spinning: bool):
@@ -4072,12 +4123,21 @@ if (demoStopBtn) {{
 
         def _ai_fwd_press():
             self._ai_drive_direction("fwd")
+            self._begin_drive(1, 1)
         def _ai_back_press():
             self._ai_drive_direction("back")
+            self._begin_drive(-1, -1)
         def _ai_left_press():
             self._ai_drive_direction("left")
+            self._begin_drive(-1, 1)
         def _ai_rgt_press():
             self._ai_drive_direction("right")
+            self._begin_drive(1, -1)
+        def _ai_turn_release():
+            self.stop_drive()
+            if self._ai_enabled:
+                self._ai_locked_heading = self.last_heading
+                self._ai_integral = 0.0
         def _ai_stop():
             self._ai_locked_heading = None
             self._ai_integral = 0.0
@@ -4085,14 +4145,8 @@ if (demoStopBtn) {{
 
         b_fwd.pressed.connect(_ai_fwd_press);  b_fwd.released.connect(_ai_stop)
         b_back.pressed.connect(_ai_back_press); b_back.released.connect(_ai_stop)
-        b_left.pressed.connect(_ai_left_press); b_left.released.connect(
-            lambda: (setattr(self, '_ai_locked_heading', self.last_heading),
-                     setattr(self, '_ai_integral', 0.0)) if self._ai_enabled else None
-        )
-        b_rgt.pressed.connect(_ai_rgt_press); b_rgt.released.connect(
-            lambda: (setattr(self, '_ai_locked_heading', self.last_heading),
-                     setattr(self, '_ai_integral', 0.0)) if self._ai_enabled else None
-        )
+        b_left.pressed.connect(_ai_left_press); b_left.released.connect(_ai_turn_release)
+        b_rgt.pressed.connect(_ai_rgt_press); b_rgt.released.connect(_ai_turn_release)
         b_stop.clicked.connect(_ai_stop)
 
         grid.addWidget(b_fwd,  0, 1)
@@ -4201,12 +4255,14 @@ if (demoStopBtn) {{
                         lat     = d.get("anchor_lat", 0)
                         lon     = d.get("anchor_lon", 0)
                         samples = d.get("samples", "?")
-                        self._loiter_coord_lbl.setText(
-                            f"📍  {lat:.7f}°,  {lon:.7f}°  (avg {samples} readings)"
-                        )
-                        self._loiter_coord_lbl.setStyleSheet(
-                            f"color:{SUCCESS};font-size:11px;font-family:monospace;padding:2px 0;"
-                        )
+                        def _ok_ui():
+                            self._loiter_coord_lbl.setText(
+                                f"📍  {lat:.7f}°,  {lon:.7f}°  (avg {samples} readings)"
+                            )
+                            self._loiter_coord_lbl.setStyleSheet(
+                                f"color:{SUCCESS};font-size:11px;font-family:monospace;padding:2px 0;"
+                            )
+                        self.signals.ui_task.emit(_ok_ui)
                         self._log(
                             f"⚓  Anchor dropped at {lat:.7f}, {lon:.7f}  "
                             f"radius={radius} m  ({samples} GPS samples averaged)", SUCCESS
@@ -4214,16 +4270,20 @@ if (demoStopBtn) {{
                     else:
                         err = d.get("error", str(d))
                         self._log(f"⚓  Anchor failed: {err}", DANGER)
-                        self._loiter_drift_lbl.setText(f"✗  {err}")
-                        self._loiter_drift_lbl.setStyleSheet(
-                            f"color:{DANGER};font-size:12px;font-weight:700;padding:2px 0;"
-                        )
+                        def _err_ui():
+                            self._loiter_drift_lbl.setText(f"✗  {err}")
+                            self._loiter_drift_lbl.setStyleSheet(
+                                f"color:{DANGER};font-size:12px;font-weight:700;padding:2px 0;"
+                            )
+                        self.signals.ui_task.emit(_err_ui)
                 except Exception as exc:
                     self._log(f"Anchor error: {exc}", DANGER)
                 finally:
-                    # Re-enable button regardless
-                    self._btn_anchor.setEnabled(True)
-                    self._btn_anchor.setText("⚓  Drop Anchor Here")
+                    # Re-enable button safely on GUI thread
+                    def _done_ui():
+                        self._btn_anchor.setEnabled(True)
+                        self._btn_anchor.setText("⚓  Drop Anchor Here")
+                    self.signals.ui_task.emit(_done_ui)
 
             threading.Thread(target=_do, daemon=True).start()
 
@@ -4233,10 +4293,12 @@ if (demoStopBtn) {{
                     import requests as _req
                     _req.get(self._url("motor_url").rstrip("/") + "/loiter/cancel", timeout=3)
                     self._log("🔓  Virtual Anchor released.", WARN)
-                    self._loiter_coord_lbl.setText("📍  Anchor point: released")
-                    self._loiter_coord_lbl.setStyleSheet(
-                        f"color:{DIM};font-size:11px;font-family:monospace;padding:2px 0;"
-                    )
+                    def _rel_ui():
+                        self._loiter_coord_lbl.setText("📍  Anchor point: released")
+                        self._loiter_coord_lbl.setStyleSheet(
+                            f"color:{DIM};font-size:11px;font-family:monospace;padding:2px 0;"
+                        )
+                    self.signals.ui_task.emit(_rel_ui)
                 except Exception as exc:
                     self._log(f"Release error: {exc}", DANGER)
             threading.Thread(target=_do, daemon=True).start()
@@ -4448,6 +4510,12 @@ if (demoStopBtn) {{
             if k == Qt.Key_Escape and self.isFullScreen():
                 self._toggle_fullscreen()
                 return True
+
+            focus_w = QApplication.focusWidget()
+            for w_chk in (focus_w, obj):
+                if isinstance(w_chk, (QLineEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox)):
+                    if not getattr(w_chk, "isReadOnly", lambda: False)():
+                        return super().eventFilter(obj, event)
             
             # Prevent triggering multiple times as the event bubbles up the UI tree
             if k not in self._keys_held:
@@ -4485,6 +4553,12 @@ if (demoStopBtn) {{
                     self.sidebar.kb_hint.setText(
                         f"L:{self.speed_slider_left.value()}  R:{new_r}  |  WASD/↑↓←→ drive  |  Q↑Z↓ E↑C↓"
                     )
+                if k in (Qt.Key_Q, Qt.Key_Z, Qt.Key_E, Qt.Key_C) and hasattr(self, "_ai_speed_lbl"):
+                    self._ai_speed_lbl.setText(
+                        f"Left speed: {self.speed_slider_left.value()}%   "
+                        f"Right speed: {self.speed_slider_right.value()}%   "
+                        f"(adjust with Q/Z and E/C)"
+                    )
             
             self._keys_held.add(k)
             
@@ -4495,8 +4569,8 @@ if (demoStopBtn) {{
     def _kb_tick(self):
         if not self.kb_enabled.isChecked() or self.mode in (MODE_REPLAY, MODE_RTH):
             return
-        # Route to AI controller when on the Live Command AI page (index 7) and enabled
-        if self.stack.currentIndex() == 7 and self._ai_enabled:
+        # Route to AI controller when on the Live Command AI page (index 5) and enabled
+        if self.stack.currentIndex() == 5 and self._ai_enabled:
             self._kb_tick_ai()
             return
 
@@ -4573,6 +4647,8 @@ if (demoStopBtn) {{
 
     def _ai_drive_direction(self, direction):
         """Called by button presses on the AI page D-pad."""
+        if self.mode in (MODE_REPLAY, MODE_RTH):
+            return
         if direction in ("fwd", "back"):
             # Lock heading the moment forward/backward is pressed
             if self._ai_enabled and self._ai_locked_heading is None:
@@ -4619,7 +4695,7 @@ if (demoStopBtn) {{
             if self.drive_cmd != (0, 0):
                 self.drive_cmd = (0, 0)
                 self._last_drive_sent = 0.0
-                threading.Thread(target=self._http_stop_drive, daemon=True).start()
+                self._enqueue_cmd(self._http_stop_drive)
             return
 
         throttle = (1 if fwd else 0) - (1 if back else 0)  # +1, 0, or -1
@@ -4639,29 +4715,33 @@ if (demoStopBtn) {{
                 l, r = -sl, sr
         elif throttle != 0:
             # ── Forward / backward with heading-lock ───────────────────────
+            last_gps_rx = getattr(self, "_last_gps_rx", 0.0)
+            hdg_stale = (self.last_heading is None) or (last_gps_rx > 0.0 and (time.time() - last_gps_rx) > 3.5)
+            if hdg_stale:
+                # No fresh compass/heading data — reset integral and drive straight
+                self._ai_integral = 0.0
+                if self._ai_locked_heading is not None:
+                    self._ai_error_card.set_value("---°", "heading stale", WARN)
+                    self._ai_corr_card.set_value("L=+0 R=+0", "straight fallback", WARN)
+                l = throttle * sl
+                r = throttle * sr
+                now = time.time()
+                if (l, r) != self.drive_cmd or (now - self._last_drive_sent) >= 0.4:
+                    self.drive_cmd = (l, r)
+                    self._last_drive_sent = now
+                    self._enqueue_cmd(self._http_send_drive, l, r)
+                return
+
             # Lock heading on first press
             if self._ai_locked_heading is None:
-                if self.last_heading is not None:
-                    self._ai_locked_heading = self.last_heading
-                    self._ai_integral = 0.0
-                    self._ai_locked_card.set_value(
-                        f"{self._ai_locked_heading:.1f}°", "target heading", ACCENT
-                    )
-                else:
-                    # No compass data — fall back to straight drive
-                    l = throttle * sl
-                    r = throttle * sr
-                    now = time.time()
-                    if (l, r) != self.drive_cmd or (now - self._last_drive_sent) >= 0.4:
-                        self.drive_cmd = (l, r)
-                        self._last_drive_sent = now
-                        threading.Thread(
-                            target=lambda: self._http_send_drive(l, r), daemon=True
-                        ).start()
-                    return
+                self._ai_locked_heading = self.last_heading
+                self._ai_integral = 0.0
+                self._ai_locked_card.set_value(
+                    f"{self._ai_locked_heading:.1f}°", "target heading", ACCENT
+                )
 
             # Compute heading error: positive = drifted right (need to correct left)
-            err = signed_angle_error(self._ai_locked_heading, self.last_heading or self._ai_locked_heading)
+            err = signed_angle_error(self._ai_locked_heading, self.last_heading)
 
             # Accumulate integral — clamp to prevent windup
             self._ai_integral = max(-50.0, min(50.0, self._ai_integral + err))
@@ -4704,8 +4784,9 @@ if (demoStopBtn) {{
             self._ai_live_card.set_value("---°", "no fix", DANGER)
 
         # Compass health label
-        if src == "mag" and hdg is not None:
-            self._ai_compass_health.setText("✅  Magnetometer active — full accuracy")
+        if src in ("mag", "fused") and hdg is not None:
+            label = "✅  Fused compass + GPS active — full accuracy" if src == "fused" else "✅  Magnetometer active — full accuracy"
+            self._ai_compass_health.setText(label)
             self._ai_compass_health.setStyleSheet(f"color:{SUCCESS};font-size:12px;font-weight:600;")
         elif src == "gps" and hdg is not None:
             self._ai_compass_health.setText("⚠️  GPS course-over-ground only — lower accuracy at low speed")
@@ -4728,13 +4809,20 @@ if (demoStopBtn) {{
     # ─────────────────────────────────────────────────────────────────────────
     def _set_mode(self, new_mode):
         old = self.mode
+        replay_was_running = getattr(self, "autopilot_running", False)
         if old == MODE_RECORD and new_mode != MODE_RECORD:
             threading.Thread(target=self._gps_stop_record, daemon=True).start()
         if old == MODE_REPLAY and new_mode != MODE_REPLAY:
             self.autopilot_running = False
-            self.stop_drive()
+            self._autopilot_gen += 1
+            if new_mode != MODE_RTH:
+                self.stop_drive()
         if (old == MODE_RTH or self.rth_active) and new_mode != MODE_RTH:
             self._cancel_rth()
+        if new_mode == MODE_MANUAL:
+            self.autopilot_running = False
+            self._autopilot_gen += 1
+            self.stop_drive()
         
         self.mode = new_mode
         
@@ -4745,20 +4833,26 @@ if (demoStopBtn) {{
             self._rt_speed  = int(self.auto_speed.value())
             self._rt_radius = float(self.wp_radius.value())
             self._rt_avoid  = int(self.avoid_speed.value())
+            self._rt_loop   = bool(getattr(self, "patrol_loop_cb", None) and self.patrol_loop_cb.isChecked())
+            self._rt_rth    = bool(getattr(self, "patrol_rth_cb", None) and self.patrol_rth_cb.isChecked())
             self._start_autopilot()
         if new_mode == MODE_RTH:
             self._log("Requesting Return to Home...", DIM)
-            def _trigger_rth():
+            def _trigger_rth(stop_first=replay_was_running):
                 try:
-                    http_json(self._url("motor_url"), "/rth", timeout=2.0)
+                    if stop_first:
+                        self._http_stop_drive()
+                    res = http_json(self._url("motor_url"), "/rth", timeout=2.0)
+                    if isinstance(res, dict) and (res.get("status") == "error" or res.get("ok") is False):
+                        raise RuntimeError(res.get("error", "RTH rejected by motor controller"))
                     self._log("Return to Home launched on Motor Controller.", SUCCESS)
-                    self.rth_active = True
+                    self.signals.ui_task.emit(lambda: setattr(self, "rth_active", True))
                 except Exception as e:
                     self._log(f"Failed to launch RTH: {e}", DANGER)
                     self.signals.request_set_mode.emit(MODE_MANUAL)
             threading.Thread(target=_trigger_rth, daemon=True).start()
             
-        self.signals.mode_changed.emit(new_mode)
+        self.signals.mode_changed.emit(self.mode)
 
     def _on_mode_changed(self, mode):
         self.sidebar.mode_indicator.set(mode)
@@ -4783,7 +4877,8 @@ if (demoStopBtn) {{
         gps_fresh = self.gps_poll_running and (time.time() - self._last_gps_rx) < 2.5
         targets = [
             ("Motor Controller",  "motor_url",  "/status"),
-            ("Camera Control",   "camera_url", "/status"),
+            ("Servo / Net Winch", "net_url",    "/status"),
+            ("Camera Control",    "camera_url", "/status"),
             ("WiFi Access Point", "ap_url",     "/status"),
         ]
         if not gps_fresh:
@@ -4836,45 +4931,61 @@ if (demoStopBtn) {{
             self._scan_btn.setEnabled(False)
             self._scan_btn.setText("\u23f3  Scanning...")
 
-        # device tag in ESP JSON  →  config key
+        # device tag in ESP / RPi JSON  →  config key
         DEVICE_MAP = {
-            "motor_esp32":     "motor_url",
-            "net_esp32":       "net_url",
-            "gps_esp8266":     "gps_url",
-            "esp32_cam":       "camera_url",
-            "swamn_ap":        "ap_url",
-            # Raspberry Pi device tags
-            "motor_rpi":       "motor_url",
-            "net_rpi":         "net_url",
-            "gps_rpi":         "gps_url",
-            "camera_rpi":      "camera_url",
+            "motor_esp32":                   "motor_url",
+            "net_esp32":                     "net_url",
+            "gps_esp8266":                   "gps_url",
+            "esp32_cam":                     "camera_url",
+            "swamn_ap":                      "ap_url",
+            # Raspberry Pi device tags (live servers & aliases)
+            "motor_server":                  "motor_url",
+            "motor_rpi":                     "motor_url",
+            "SWAMN_Net_Pi":                  "net_url",
+            "net_rpi":                       "net_url",
+            "gps_server":                    "gps_url",
+            "gps_rpi":                       "gps_url",
+            "Raspberry Pi USB Webcam Server": "camera_url",
+            "camera_rpi":                    "camera_url",
+            "tile_server":                   "remote_url",
         }
 
+        def _is_port_open(ip: str, port: int) -> bool:
+            try:
+                with socket.create_connection((ip, port), timeout=0.25):
+                    return True
+            except Exception:
+                return False
+
         def _check_one(n):
-            """Try one IP; returns (device_name, full_url) or (None, None)."""
-            base = f"http://{subnet}.{n}"
-            # GPS board answers on /gps (not /status); try both
-            for path, timeout in [("/status", 1.5), ("/gps", 1.8)]:
-                try:
-                    data = http_json(base, path, timeout=timeout)
-                    dev  = str(data.get("device", "")).strip()
-                    if dev in DEVICE_MAP:
-                        return dev, base
-                except Exception:
-                    pass
-            return None, None
+            """Probe ESP (port 80) and RPi (ports 5001-5005) on one IP; returns list of (device, url)."""
+            ip = f"{subnet}.{n}"
+            hits = []
+            for port in (80, 5001, 5002, 5003, 5004, 5005):
+                if not _is_port_open(ip, port):
+                    continue
+                base = f"http://{ip}" if port == 80 else f"http://{ip}:{port}"
+                for path, timeout in [("/status", 1.5), ("/gps", 1.8)]:
+                    try:
+                        data = http_json(base, path, timeout=timeout)
+                        dev  = str(data.get("device", "")).strip()
+                        if dev in DEVICE_MAP:
+                            hits.append((dev, base))
+                            break
+                    except Exception:
+                        pass
+            return hits
 
         def _scan_worker():
             found = 0
             with concurrent.futures.ThreadPoolExecutor(max_workers=50) as exe:
-                # Scan .1-.50 (PC/laptop range) AND .101-.110 (ESP static IP range)
-                scan_range = list(range(1, 51)) + list(range(101, 110))
+                # Scan .1-.50 (PC/laptop range) AND .100-.110 (RPi/ESP static IP range)
+                scan_range = list(range(1, 51)) + list(range(100, 111))
                 futures = {exe.submit(_check_one, i): i for i in scan_range}
                 done, _ = concurrent.futures.wait(futures, timeout=45)
                 for fut in done:
                     try:
-                        dev, url = fut.result()
-                        if dev and url:
+                        for dev, url in fut.result() or ():
                             key = DEVICE_MAP[dev]
                             self.signals.scan_found.emit(key, url, dev)
                             found += 1
@@ -4905,14 +5016,14 @@ if (demoStopBtn) {{
             self._scan_btn.setText("\U0001f50d  Auto-Scan Network")
         if found == 0:
             self._log("Scan done — NO boards found. Check Wi-Fi connection.", DANGER)
-        elif found < 6:
+        elif found < 4:
             self._log(
-                f"Scan done — {found}/6 boards found. "
+                f"Scan done — {found} board(s) found. "
                 "Missing boards may still be booting. Re-scan in 10 s. "
                 "Then click \U0001f4be Save & Apply.", WARN)
         else:
             self._log(
-                f"Scan done — All {found}/6 boards found! "
+                f"Scan done — {found} board(s) found! "
                 "Click \U0001f4be Save & Apply to lock them in.", SUCCESS)
 
     def _ping_one(self, name, base, path):
@@ -5090,15 +5201,19 @@ if (demoStopBtn) {{
                 live_state = data.get("state", cmd)
                 if hasattr(self, '_net_state_lbl'):
                     colour = SUCCESS if "expand" in live_state else (DANGER if "stop" in live_state else WARN)
-                    self._net_state_lbl.setText(f"•  {live_state}")
-                    self._net_state_lbl.setStyleSheet(
-                        f"color:{colour};font-size:12px;font-weight:700;padding:4px 0;")
+                    self.signals.ui_task.emit(lambda s=live_state, c=colour: (
+                        self._net_state_lbl.setText(f"•  {s}"),
+                        self._net_state_lbl.setStyleSheet(
+                            f"color:{c};font-size:12px;font-weight:700;padding:4px 0;")
+                    ))
                 self._log(f"Net → {cmd}  (ESP state: {live_state})", SUCCESS)
             except Exception as exc:
                 if hasattr(self, '_net_state_lbl'):
-                    self._net_state_lbl.setText("⚠  Servo / Net Winch offline")
-                    self._net_state_lbl.setStyleSheet(
-                        f"color:{DANGER};font-size:12px;font-weight:700;padding:4px 0;")
+                    self.signals.ui_task.emit(lambda: (
+                        self._net_state_lbl.setText("⚠  Servo / Net Winch offline"),
+                        self._net_state_lbl.setStyleSheet(
+                            f"color:{DANGER};font-size:12px;font-weight:700;padding:4px 0;")
+                    ))
                 self._log(f"Net cmd '{cmd}' failed: {exc}", DANGER)
         threading.Thread(target=_do, daemon=True).start()
 
@@ -5195,6 +5310,7 @@ if (demoStopBtn) {{
             return
         self.path_points.append(self.last_gps_pos)
         self._update_map_path()
+        threading.Thread(target=self._push_waypoints, daemon=True).start()
         self._log(f"Waypoint added at {self.last_gps_pos}", SUCCESS)
 
     def _wp_delete_last(self):
@@ -5230,6 +5346,15 @@ if (demoStopBtn) {{
         if hasattr(self, "home_lbl"):
             self.home_lbl.setText(f"Current Home: {lat:.6f}, {lon:.6f}")
         self._map_js(f"updateHome({lat}, {lon});")
+        motor_base = self._url("motor_url")
+        if is_valid_ip_url(motor_base):
+            def _push():
+                try:
+                    http_json(motor_base, "/home/set", {"lat": lat, "lon": lon}, timeout=2.0)
+                    self._log(f"Home pushed to Motor Controller: {lat:.6f}, {lon:.6f}", SUCCESS)
+                except Exception as e:
+                    self._log(f"Failed to push Home to Motor Controller: {e}", DANGER)
+            threading.Thread(target=_push, daemon=True).start()
 
     # ─────────────────────────────────────────────────────────────────────────
     #  GPS / Compass continuous background poller
@@ -5257,6 +5382,8 @@ if (demoStopBtn) {{
                 break
             except Exception:
                 consecutive_fails += 1
+                if consecutive_fails >= 3 and not self._closing:
+                    self.last_gps_pos = None
                 # Back off after 5 consecutive failures so we don't spam the log
                 if consecutive_fails == 5 and not self._closing:
                     try:
@@ -5408,6 +5535,8 @@ if (demoStopBtn) {{
         self.target_index = 0
         self._on_path_loaded([])
         if getattr(self, "autopilot_running", False):
+            self.autopilot_running = False
+            self._autopilot_gen += 1
             self.signals.request_set_mode.emit(MODE_MANUAL)
         self._log("Waypoints cleared locally.", WARN)
 
@@ -5419,19 +5548,20 @@ if (demoStopBtn) {{
             if is_valid_ip_url(gps_base):
                 try:
                     http_json(gps_base, "/path/clear", timeout=2.0)
-                    cleared_remote.append("GPS")
+                    cleared_remote.append("GPS path")
                 except Exception as exc:
                     self._log(f"GPS /path/clear skipped/failed: {exc}", DIM)
+                try:
+                    http_json(gps_base, "/waypoints/clear", timeout=2.0)
+                    cleared_remote.append("GPS waypoints")
+                except Exception:
+                    pass
             if is_valid_ip_url(motor_base):
                 try:
-                    http_get_or_post(motor_base, "/waypoints/clear", timeout=2.0)
-                    cleared_remote.append("Motor")
+                    http_get_or_post(motor_base, "/patrol/cancel", timeout=2.0)
+                    cleared_remote.append("Motor patrol")
                 except Exception:
-                    try:
-                        http_post_json(motor_base, "/waypoints", payload={"points": []}, timeout=2.0)
-                        cleared_remote.append("Motor")
-                    except Exception:
-                        pass
+                    pass
             if cleared_remote:
                 self._log(f"Bot path cleared ({', '.join(cleared_remote)}).", WARN)
 
@@ -5445,72 +5575,91 @@ if (demoStopBtn) {{
 
         if not self.path_points:
             self._log("No path loaded. Loading from bot…", WARN)
-            try:
-                points = self._fetch_path_from_bot()
-                self.path_points = points
-                self.signals.path_loaded.emit(points)
-            except Exception as exc:
-                self._log(f"Load path from bot failed: {exc}", DANGER)
-            if not self.path_points:
-                self._log("No path on bot. Record one or load from file first.", DANGER)
-                self.mode = MODE_MANUAL
-                self.signals.mode_changed.emit(MODE_MANUAL)
-                return
+            def _fetch_and_start():
+                try:
+                    points = self._fetch_path_from_bot()
+                except Exception as exc:
+                    self._log(f"Load path from bot failed: {exc}", DANGER)
+                    points = []
+                def _after():
+                    if self._closing or self.mode != MODE_REPLAY:
+                        return
+                    if points:
+                        self.path_points = points
+                        self.signals.path_loaded.emit(points)
+                        self._start_autopilot()
+                    else:
+                        self._log("No path on bot. Record one or load from file first.", DANGER)
+                        self.signals.request_set_mode.emit(MODE_MANUAL)
+                self.signals.ui_task.emit(_after)
+            threading.Thread(target=_fetch_and_start, daemon=True).start()
+            return
 
         self.autopilot_running = True
+        self._autopilot_gen   += 1
+        gen                    = self._autopilot_gen
         self.target_index      = 0
         # Note: last_gps_pos and last_heading are continuously updated by the
         # GPS poller — we keep whatever value they have as a warm start.
-        threading.Thread(target=self._autopilot_loop, daemon=True).start()
+        threading.Thread(target=self._autopilot_loop, args=(gen,), daemon=True).start()
         self._log(f"Replay started – {len(self.path_points)} waypoints.", SUCCESS)
 
 
-    def _autopilot_loop(self):
-        rt_speed  = getattr(self, "_rt_speed", 60)
-        rt_radius = getattr(self, "_rt_radius", 4.0)
-        rt_avoid  = getattr(self, "_rt_avoid", 50)
+    def _autopilot_loop(self, gen=None):
+        rt_speed    = getattr(self, "_rt_speed", 60)
+        rt_radius   = getattr(self, "_rt_radius", 4.0)
+        rt_avoid    = getattr(self, "_rt_avoid", 50)
+        handoff_rth = False
 
-        while self.autopilot_running:
+        while self.autopilot_running and not self._closing and (gen is None or gen == self._autopilot_gen):
             try:
-                if not self.path_points:
+                pts = list(self.path_points)
+                if not pts:
                     self._log("Path empty — aborting autopilot.", DANGER)
                     self.autopilot_running = False
+                    self._http_stop_drive()
                     self.signals.request_set_mode.emit(MODE_MANUAL)
                     break
 
+                if self.target_index >= len(pts):
+                    self.target_index = len(pts) - 1
+
                 # GPS/compass state is kept fresh by the 500ms background poller.
                 current = getattr(self, "last_gps_pos", None)
+                gps_age = time.time() - getattr(self, "_last_gps_rx", 0.0)
 
-                if current is None:
-                    # No GPS fix yet — stop motors and wait
-                    try:
-                        http_json(self._url("motor_url"), "/stop", timeout=1.0)
-                    except Exception:
-                        pass
-                    self.signals.path_status.emit("Waiting for GPS fix…")
-                    time.sleep(1.0); continue
+                if current is None or gps_age > 3.5:
+                    # No fresh GPS fix — stop motors and wait (never drive blind on stale GPS)
+                    if not self.autopilot_running or self._closing or (gen is not None and gen != self._autopilot_gen):
+                        break
+                    self._http_stop_drive()
+                    msg = "Waiting for fresh GPS fix…" if current is not None else "Waiting for GPS fix…"
+                    self.signals.path_status.emit(msg)
+                    time.sleep(0.5); continue
 
                 # Avoidance turn
                 if time.time() < self.avoid_until:
+                    if not self.autopilot_running or self._closing or (gen is not None and gen != self._autopilot_gen):
+                        break
                     self._http_send_drive(rt_avoid, -rt_avoid)
                     time.sleep(0.35); continue
 
                 # ── Waypoint advance ─────────────────────────────────────────────
                 # Advance ONLY when we've arrived (distance <= radius).
                 # Old bug: condition was inverted (> instead of <=), skipping waypoints.
-                while self.target_index < len(self.path_points) - 1:
-                    if distance_m(current, self.path_points[self.target_index]) <= rt_radius:
+                while self.target_index < len(pts) - 1:
+                    if distance_m(current, pts[self.target_index]) <= rt_radius:
                         self.target_index += 1  # arrived — move to next
                     else:
                         break  # not yet at this waypoint, keep steering toward it
 
-                target = self.path_points[self.target_index]
+                target = pts[self.target_index]
                 dist   = distance_m(current, target)
 
-                if self.target_index >= len(self.path_points) - 1 and dist <= rt_radius:
-                    loop_on = bool(getattr(self, "patrol_loop_cb", None) and self.patrol_loop_cb.isChecked())
-                    rth_on  = bool(getattr(self, "patrol_rth_cb", None) and self.patrol_rth_cb.isChecked())
-                    if loop_on and len(self.path_points) >= 2:
+                if self.target_index >= len(pts) - 1 and dist <= rt_radius:
+                    loop_on = bool(getattr(self, "_rt_loop", False))
+                    rth_on  = bool(getattr(self, "_rt_rth", True))
+                    if loop_on and len(pts) >= 2:
                         self.target_index = 0
                         self.signals.path_status.emit("Looping patrol back to WP 1…")
                         time.sleep(0.35)
@@ -5519,12 +5668,15 @@ if (demoStopBtn) {{
                     self.autopilot_running = False
                     self._http_stop_drive()
                     if rth_on and self.home_point is not None:
+                        handoff_rth = True
                         self._log("Mission complete — triggering Auto-RTH!", SUCCESS)
                         self.signals.request_set_mode.emit(MODE_RTH)
                     else:
                         self.signals.request_set_mode.emit(MODE_MANUAL)
                     break
 
+                if not self.autopilot_running or self._closing or (gen is not None and gen != self._autopilot_gen):
+                    break
                 l, r = self._compute_drive(current, target, rt_speed)
                 self._http_send_drive(l, r)
 
@@ -5532,19 +5684,25 @@ if (demoStopBtn) {{
                 src = getattr(self, "last_heading_src", "?")
                 hdg_txt = f"  hdg {hdg:.0f}°({src})" if hdg is not None else "  no heading"
                 self.signals.path_status.emit(
-                    f"WP {self.target_index+1}/{len(self.path_points)}  |  {dist:.1f} m to target{hdg_txt}"
+                    f"WP {self.target_index+1}/{len(pts)}  |  {dist:.1f} m to target{hdg_txt}"
                 )
                 time.sleep(0.35)   # 350ms tick — poller runs at 500ms
             except Exception as exc:
                 self._log(f"Autopilot error: {exc}", DANGER)
-                self._http_stop_drive(); time.sleep(1.0)
-        self.signals.path_status.emit("Autopilot idle.")
+                if self.autopilot_running and not self._closing and (gen is None or gen == self._autopilot_gen):
+                    self._http_stop_drive()
+                time.sleep(1.0)
+        if not self._closing and not handoff_rth and (gen is None or gen == self._autopilot_gen):
+            self._http_stop_drive()
+        if not self._closing and (gen is None or gen == self._autopilot_gen):
+            self.signals.path_status.emit("Autopilot idle.")
 
 
 
     def _compute_drive(self, current, target, base):
         desired = bearing_deg(current, target)
-        if self.last_heading is None: return base, base
+        if self.last_heading is None or not math.isfinite(self.last_heading):
+            return 0, 0
         err = signed_angle_error(desired, self.last_heading)
         if abs(err) > 70:
             t = base if err > 0 else -base; return t, -t
@@ -5565,7 +5723,7 @@ if (demoStopBtn) {{
 
         # 1. Fused heading — blended GPS course + compass (highest stability)
         fused_hdg = gps.get("fused_heading_deg")
-        if fused_hdg is not None and float(fused_hdg) > 0.0:
+        if fused_hdg is not None and (compass_ok or float(fused_hdg) != 0.0 or gps_course is not None):
             self.last_heading      = float(fused_hdg)
             self.last_heading_src  = "fused"
         # 2. Magnetometer
@@ -5579,46 +5737,54 @@ if (demoStopBtn) {{
 
         if has_fix:
             # Prefer EKF-smoothed coordinates for sub-meter position stability
-            slat = float(gps.get("smooth_lat", 0.0))
-            slon = float(gps.get("smooth_lon", 0.0))
-            if slat != 0.0 and slon != 0.0:
+            slat = float(gps.get("smooth_lat") or 0.0)
+            slon = float(gps.get("smooth_lon") or 0.0)
+            if slat != 0.0 or slon != 0.0:
                 cur = (slat, slon)
             else:
-                cur = (float(gps["lat"]), float(gps["lon"]))
-            lat, lon = cur
-            # 3. Position-delta fallback: only if moved >0.8m and neither source above is available
-            if self.last_heading is None and getattr(self, "last_gps_pos", None) and distance_m(self.last_gps_pos, cur) > 0.8:
-                self.last_heading     = bearing_deg(self.last_gps_pos, cur)
-                self.last_heading_src = "gps"
-            self.last_gps_pos = cur
+                rlat = float(gps.get("lat") or 0.0)
+                rlon = float(gps.get("lon") or 0.0)
+                cur = (rlat, rlon) if (rlat != 0.0 or rlon != 0.0) else None
+            if cur is not None:
+                # 3. Position-delta fallback: only if moved >0.8m and neither source above is available
+                if self.last_heading is None and getattr(self, "last_gps_pos", None) and distance_m(self.last_gps_pos, cur) > 0.8:
+                    self.last_heading     = bearing_deg(self.last_gps_pos, cur)
+                    self.last_heading_src = "gps"
+                self.last_gps_pos = cur
+            else:
+                self.last_gps_pos = None
         else:
             self.last_gps_pos = None
+            if not compass_ok and gps_course is None:
+                self.last_heading = None
 
         # ── GPS metric card ──────────────────────────────────────────────────
         if has_fix:
-            spd  = gps.get("speed_kmph", gps.get("speed_kmh", 0))
-            sats = gps.get("sats", 0)
-            hdop = gps.get("hdop", 0)
+            raw_spd = gps.get("speed_kmph")
+            if raw_spd is None:
+                raw_spd = gps.get("speed_kmh")
+            spd_val = float(raw_spd if raw_spd is not None else 0.0)
+            sats = gps.get("sats") or 0
+            hdop = gps.get("hdop") if gps.get("hdop") is not None else 0.0
             if self.last_heading is not None:
                 src     = getattr(self, "last_heading_src", "gps")
                 hdg_str = f"  {self.last_heading:.0f}\u00b0({src})"
             else:
                 hdg_str = ""
-            self.m_gps.set_value("fix", f"{sats} sats  {float(spd):.1f} km/h{hdg_str}", SUCCESS)
-            spd_val = float(gps.get("speed_kmph", gps.get("speed_kmh", 0.0)))
+            self.m_gps.set_value("fix", f"{sats} sats  {spd_val:.1f} km/h{hdg_str}", SUCCESS)
             if hasattr(self, "m_speed"):
                 self.m_speed.set_value(f"{spd_val:.1f} km/h", f"{sats} sats · HDOP {hdop}", ACCENT2 if spd_val > 0.3 else TEXT)
+            _acc_d = float(gps.get("accuracy_est_m") if gps.get("accuracy_est_m") is not None else 1.5)
             if hasattr(self, "tel_gps"):
-                _acc_d = float(gps.get("accuracy_est_m", 1.5))
-                self.tel_gps.setText(f"GPS Fix: YES\\nSats: {sats}\\nHDOP: {hdop}\\nAcc: ~{_acc_d:.1f}m CEP\\nSpeed: {spd} km/h")
+                self.tel_gps.setText(f"GPS Fix: YES\nSats: {sats}\nHDOP: {hdop}\nAcc: ~{_acc_d:.1f}m CEP\nSpeed: {spd_val:.1f} km/h")
             if self.last_gps_pos:
                 lat, lon = self.last_gps_pos
                 hdg_js = self.last_heading if self.last_heading is not None else "null"
 
                 self._map_js(f"updateBoat({lat}, {lon}, {hdg_js}, {spd_val:.1f});", active_only=True)
-                acc_m  = float(gps.get('accuracy_est_m', 1.5))
-                sats_n = gps.get('sats', 0)
-                hdop_n = float(gps.get('hdop', 0))
+                acc_m  = _acc_d
+                sats_n = int(sats or 0)
+                hdop_n = float(hdop or 0.0)
                 if not gps.get('fix'):               _qual = 'no_fix'
                 elif hdop_n <= 1.0 and sats_n >= 8:  _qual = 'excellent'
                 elif hdop_n <= 1.5 and sats_n >= 6:  _qual = 'good'
@@ -5687,7 +5853,7 @@ if (demoStopBtn) {{
                 pass  # HUD update should never crash the GPS poller
 
         # ── Live Command AI HUD refresh (only when AI page visible) ──────────
-        if not self.isMinimized() and (self._ai_enabled or self.stack.currentIndex() == 7):
+        if not self.isMinimized() and (self._ai_enabled or self.stack.currentIndex() == 5):
             try:
                 self._update_ai_hud()
             except Exception:
@@ -5758,8 +5924,15 @@ if (demoStopBtn) {{
     def closeEvent(self, event):
         self._closing = True
         self.autopilot_running = False
+        self._autopilot_gen += 1
         self.gps_poll_running = False
         self._gps_stop_event.set()
+        try:
+            app = QApplication.instance()
+            if app is not None:
+                app.removeEventFilter(self)
+        except Exception:
+            pass
         for t in (self._drive_timer, self._ping_timer, self._idle_ui_timer, self._kb_timer, self._clock_timer):
             try: t.stop()
             except Exception: pass
@@ -5980,6 +6153,8 @@ class SwamnSplashScreen(QWidget):
 
 # ─────────────────────────────────────────────────────────────────────────────
 def main():
+    if hasattr(Qt, "AA_ShareOpenGLContexts"):
+        QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
     if hasattr(Qt, "AA_EnableHighDpiScaling"):
         QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     if hasattr(Qt, "AA_UseHighDpiPixmaps"):

@@ -1,4 +1,4 @@
-﻿"""
+"""
 camera_server.py  -  SWAMN Raspberry Pi 5 USB Webcam HTTP Server
 =================================================================
 Serves JPEG snapshots, an MJPEG live stream, optional YOLOv8
@@ -112,6 +112,23 @@ _yolo_last_time: float = 0.0
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _resolve_yolo_model() -> str:
+    """Resolve YOLO detection weights from env override or local repo files."""
+    env_model = os.environ.get('SWAMN_YOLO_MODEL', '').strip()
+    if env_model:
+        return env_model
+    repo_root = os.path.dirname(APP_DIR)
+    for base_dir in (APP_DIR, repo_root):
+        for fname in ('yolov8n.pt', 'yolo26n.pt', 'yolo11n.pt'):
+            candidate = os.path.join(base_dir, fname)
+            if os.path.isfile(candidate):
+                return candidate
+    return 'yolov8n.pt'
+
 
 def get_ip_address() -> str:
     """Attempt to get the primary local IP address of the device."""
@@ -371,14 +388,17 @@ def capture():
     if cached is not None:
         # Fast path: serve the already-encoded frame from the background thread
         jpeg_bytes = cached
-    elif is_mock_mode:
+    elif is_mock_mode or camera is None:
         jpeg_bytes = generate_mock_image()
     else:
         # Slow path: no background frame yet - read directly from camera
         try:
-            ret, frame = camera.read()
-            if not ret:
-                raise RuntimeError("Failed to read frame from USB Webcam")
+            if PICAMERA2_AVAILABLE and isinstance(camera, Picamera2):
+                frame = camera.capture_array()
+            else:
+                ret, frame = camera.read()
+                if not ret:
+                    raise RuntimeError("Failed to read frame from USB Webcam")
             encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), _jpeg_quality]
             result, encimg = cv2.imencode('.jpg', frame, encode_param)
             if not result:
@@ -448,10 +468,11 @@ def detect():
         })
 
     try:
-        # Lazy-load the nano model on first call
+        # Lazy-load detection model on first call
         if _yolo_model is None:
-            logging.info("Loading YOLOv8n model...")
-            _yolo_model = _YOLO('yolov8n.pt')
+            model_path = _resolve_yolo_model()
+            logging.info(f"Loading YOLO model from {model_path}...")
+            _yolo_model = _YOLO(model_path)
 
         # Return cached result if still fresh (< 200 ms old)
         now = time.time()
@@ -503,12 +524,12 @@ def detect():
 @app.route('/save')
 def save():
     """
-    Save the latest JPEG frame to /home/swamnctrl/captures/ on disk.
+    Save the latest JPEG frame to disk (SWAMN_CAPTURE_DIR or ~/captures).
     The directory is created automatically if it does not exist.
 
     Returns JSON: {status, filename, path}
     """
-    save_dir = '/home/swamnctrl/captures'
+    save_dir = os.environ.get('SWAMN_CAPTURE_DIR') or os.path.join(os.path.expanduser('~'), 'captures')
     try:
         os.makedirs(save_dir, exist_ok=True)
     except OSError as e:
@@ -578,6 +599,16 @@ def config():
         'fps': _stream_fps,
         'quality': _jpeg_quality
     })
+
+
+@app.route('/flash', methods=['GET', 'POST'])
+def flash():
+    """Report unsupported flash LED cleanly instead of returning HTML 404."""
+    return jsonify({
+        'ok': False,
+        'supported': False,
+        'error': 'Hardware flash LED is not available on Raspberry Pi camera'
+    }), 501
 
 
 @app.route('/status', methods=['GET'])

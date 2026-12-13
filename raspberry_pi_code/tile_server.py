@@ -10,6 +10,7 @@ tile preloading for a circular area around a GPS coordinate.
 Tile storage path: /home/swamnctrl/map_tiles/{z}/{x}/{y}.png
 """
 
+import argparse
 import logging
 import math
 import os
@@ -26,12 +27,13 @@ from flask_cors import CORS
 # Configuration
 # ---------------------------------------------------------------------------
 
-TILE_DIR        = "/home/swamnctrl/map_tiles"
+TILE_DIR        = os.environ.get("SWAMN_TILE_DIR") or os.path.join(os.path.expanduser("~"), "map_tiles")
 UPSTREAM_URL    = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 USER_AGENT      = "SWAMNTileCache/1.0"
 PRELOAD_DELAY_S = 0.1          # polite delay between upstream tile requests
 TILE_TIMEOUT_S  = 10           # HTTP timeout when fetching upstream
 PORT            = 5005
+MOCK_MODE       = False
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -256,11 +258,20 @@ def serve_tile(z: int, x: int, y: int):
     upstream OSM server, saves it, then serves it. Returns 404 / 502 on
     failure.
     """
+    if not (0 <= z <= 19):
+        abort(400, description="Invalid zoom level.")
+    max_idx = 2 ** z
+    if not (0 <= x < max_idx and 0 <= y < max_idx):
+        abort(400, description="Tile coordinates out of range.")
+
     path = _tile_path(z, x, y)
 
     if os.path.exists(path):
         log.debug("Cache HIT  z=%d x=%d y=%d", z, x, y)
         return send_file(path, mimetype="image/png")
+
+    if MOCK_MODE:
+        abort(404, description="Tile not in local cache (mock offline mode).")
 
     # Cache miss -- fetch from upstream
     log.info("Cache MISS z=%d x=%d y=%d -- fetching upstream", z, x, y)
@@ -297,16 +308,15 @@ def preload_tiles():
         lat       = float(request.args["lat"])
         lon       = float(request.args["lon"])
         radius_km = float(request.args["radius_km"])
+        zoom      = int(request.args.get("zoom", 16))
     except (KeyError, ValueError) as exc:
         return jsonify({"error": f"Missing or invalid parameter: {exc}"}), 400
 
-    zoom = int(request.args.get("zoom", 16))
-
-    if not (-90.0 <= lat <= 90.0):
+    if not (math.isfinite(lat) and -90.0 <= lat <= 90.0):
         return jsonify({"error": "lat must be in [-90, 90]"}), 400
-    if not (-180.0 <= lon <= 180.0):
+    if not (math.isfinite(lon) and -180.0 <= lon <= 180.0):
         return jsonify({"error": "lon must be in [-180, 180]"}), 400
-    if radius_km <= 0:
+    if not (math.isfinite(radius_km) and radius_km > 0):
         return jsonify({"error": "radius_km must be > 0"}), 400
     if not (0 <= zoom <= 19):
         return jsonify({"error": "zoom must be in [0, 19]"}), 400
@@ -388,9 +398,18 @@ def ping():
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="SWAMN Offline Map Tile Server")
+    parser.add_argument("--port", type=int, default=PORT, help="HTTP server port")
+    parser.add_argument("--tile-dir", type=str, default=TILE_DIR, help="Tile cache directory")
+    parser.add_argument("--mock", action="store_true", help="Serve cached tiles only (no upstream requests)")
+    args = parser.parse_args()
+
+    TILE_DIR = args.tile_dir
+    MOCK_MODE = args.mock
+
     # Ensure the root tile directory exists before handling any requests
     os.makedirs(TILE_DIR, exist_ok=True)
-    log.info("SWAMN Tile Server starting on port %d", PORT)
+    log.info("SWAMN Tile Server starting on port %d (Mock=%s)", args.port, MOCK_MODE)
     log.info("Tile cache directory: %s", TILE_DIR)
 
-    app.run(host="0.0.0.0", port=PORT, debug=False, threaded=True)
+    app.run(host="0.0.0.0", port=args.port, debug=False, threaded=True)

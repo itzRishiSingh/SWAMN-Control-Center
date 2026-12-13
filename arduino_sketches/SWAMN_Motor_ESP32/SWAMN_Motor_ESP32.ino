@@ -8,11 +8,11 @@
     - New endpoints: /home/set  /home/get  /rth  /rth/cancel
     - FreeRTOS RTH task (Core 0) — autonomous nav when PC disconnects
     - Watchdog: 5 s stop (unchanged) + 60 s → auto-launch RTH if home is set
-    - HTTPClient polls GPS ESP8266 (192.168.4.4/gps) during RTH
+    - HTTPClient polls GPS ESP8266 (192.168.4.103/gps) during RTH
 
   Network:
     Static IP : 192.168.4.101
-    GPS board  : http://192.168.4.103  (must be alive for RTH to work)
+    GPS board : http://192.168.4.103  (must be alive for RTH to work; endpoint /gps)
 
   Drive API (unchanged):
     GET /drive?left=N&right=N   N = -100..100
@@ -34,9 +34,21 @@
 #include <math.h>
 #include <esp_wifi.h>    // esp_wifi_set_max_tx_power()
 
+#if defined(__has_include)
+#if __has_include("../SWAMN_WiFi_Config.h")
+#include "../SWAMN_WiFi_Config.h"
+#endif
+#endif
+#ifndef SWAMN_WIFI_SSID
+#define SWAMN_WIFI_SSID     "SWAMN_NET"
+#endif
+#ifndef SWAMN_WIFI_PASSWORD
+#define SWAMN_WIFI_PASSWORD "swamn1234"
+#endif
+
 // ── WiFi ──────────────────────────────────────────────────────
-const char *WIFI_SSID     = "SWAMN_NET";
-const char *WIFI_PASSWORD = "swamn1234";
+const char *WIFI_SSID     = SWAMN_WIFI_SSID;
+const char *WIFI_PASSWORD = SWAMN_WIFI_PASSWORD;
 const char *DEVICE_HOSTNAME = "swamn-motor";
 
 // ── GPS board ─────────────────────────────────────────────────
@@ -61,6 +73,8 @@ const int LEFT_REN_PIN   = 27;
 const int LEFT_LEN_PIN   = 14;
 const int RIGHT_RPWM_PIN = 32;
 const int RIGHT_LPWM_PIN = 33;
+// WARNING: GPIO 12 (MTDI) is an ESP32 flash-voltage boot strapping pin — do NOT pull HIGH at boot
+// (new hardware builds should prefer a non-strapping GPIO such as GPIO 23, as in SWAMN_Boat_ESP32).
 const int RIGHT_REN_PIN  = 12;
 const int RIGHT_LEN_PIN  = 13;
 
@@ -79,15 +93,17 @@ const int RIGHT_LPWM_CH = 11;
 WebServer   server(80);
 Preferences prefs;
 
-int      currentLeft       = 0;
-int      currentRight      = 0;
-uint32_t lastDriveCommandMs = 0;
-bool     rthActive         = false;
-bool     homeSet           = false;
-float    homeLat           = 0.0f;
-float    homeLon           = 0.0f;
-TaskHandle_t rthTaskHandle = nullptr;
-uint32_t lastReconnectAttemptMs = 0;  // Wi-Fi reconnect watchdog
+volatile int      currentLeft       = 0;
+volatile int      currentRight      = 0;
+volatile uint32_t lastDriveCommandMs = 0;
+volatile bool     rthActive         = false;
+volatile uint32_t rthGen            = 0;
+bool              homeSet           = false;
+float             homeLat           = 0.0f;
+float             homeLon           = 0.0f;
+TaskHandle_t      rthTaskHandle     = nullptr;
+portMUX_TYPE      motorMux          = portMUX_INITIALIZER_UNLOCKED;
+uint32_t          lastReconnectAttemptMs = 0;  // Wi-Fi reconnect watchdog
 
 // ── Motor driver descriptor (must be global for auto-prototype gen) ───────────
 struct MotorDriver { int rpwm, lpwm, ren, len, rpwmCh, lpwmCh; };
@@ -105,7 +121,7 @@ float haversineM(float lat1, float lon1, float lat2, float lon2) {
   float dlat = rlat2 - rlat1, dlon = rlon2 - rlon1;
   float a = sinf(dlat/2)*sinf(dlat/2) +
             cosf(rlat1)*cosf(rlat2)*sinf(dlon/2)*sinf(dlon/2);
-  return 6371000.0f * 2.0f * atan2f(sqrtf(a), sqrtf(1.0f - a));
+  return 6371000.0f * 2.0f * atan2f(sqrtf(a), sqrtf(fmaxf(0.0f, 1.0f - a)));
 }
 
 float bearingDeg(float lat1, float lon1, float lat2, float lon2) {
@@ -128,21 +144,36 @@ float signedError(float target, float current) {
 //  Minimal JSON field extractor (no library needed)
 //  Extracts the numeric value after "key": from a JSON string.
 // ─────────────────────────────────────────────────────────────
+static int jsonFindValueIdx(const String &body, const char *key) {
+  String search = String("\"") + key + "\"";
+  int from = 0;
+  int blen = (int)body.length();
+  while (true) {
+    int idx = body.indexOf(search, from);
+    if (idx < 0) return -1;
+    int after = idx + (int)search.length();
+    while (after < blen && (body[after] == ' ' || body[after] == '\t')) after++;
+    if (after < blen && body[after] == ':') {
+      after++;
+      while (after < blen && (body[after] == ' ' || body[after] == '\t')) after++;
+      return (after < blen) ? after : -1;
+    }
+    from = idx + (int)search.length();
+  }
+}
+
 static float jsonFloat(const String &body, const char *key, float def = 0.0f) {
-  String search = String("\"") + key + "\":";
-  int idx = body.indexOf(search);
-  if (idx < 0) return def;
-  idx += search.length();
-  // Skip whitespace
-  while (idx < (int)body.length() && body[idx] == ' ') idx++;
+  int idx = jsonFindValueIdx(body, key);
+  if (idx < 0 || idx >= (int)body.length()) return def;
   // Handle null/false/true
-  if (body[idx] == 'n' || body[idx] == 'f') return def;
+  if (body[idx] == 'n' || body[idx] == 'f' || body[idx] == 't') return def;
   return body.substring(idx).toFloat();
 }
 
 static bool jsonBool(const String &body, const char *key) {
-  String search = String("\"") + key + "\":true";
-  return body.indexOf(search) >= 0;
+  int idx = jsonFindValueIdx(body, key);
+  if (idx < 0) return false;
+  return body.startsWith("true", idx);
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -170,9 +201,10 @@ void writePwm(int pin, int ch, uint8_t duty) {
 
 void configureMotor(const MotorDriver &m) {
   pinMode(m.ren, OUTPUT); pinMode(m.len, OUTPUT);
-  digitalWrite(m.ren, HIGH); digitalWrite(m.len, HIGH);
+  digitalWrite(m.ren, LOW); digitalWrite(m.len, LOW);
   attachPwm(m.rpwm, m.rpwmCh); attachPwm(m.lpwm, m.lpwmCh);
   writePwm(m.rpwm, m.rpwmCh, 0); writePwm(m.lpwm, m.lpwmCh, 0);
+  digitalWrite(m.ren, HIGH); digitalWrite(m.len, HIGH);
 }
 
 void setMotor(const MotorDriver &m, int pct) {
@@ -183,44 +215,71 @@ void setMotor(const MotorDriver &m, int pct) {
 }
 
 void drive(int leftPct, int rightPct) {
+  portENTER_CRITICAL(&motorMux);
   currentLeft  = clampPercent(leftPct);
   currentRight = clampPercent(rightPct);
   setMotor(L, currentLeft);
   setMotor(R, currentRight);
   lastDriveCommandMs = millis();
+  portEXIT_CRITICAL(&motorMux);
 }
 
 void stopMotors() {
+  portENTER_CRITICAL(&motorMux);
   currentLeft = 0; currentRight = 0;
   setMotor(L, 0); setMotor(R, 0);
+  portEXIT_CRITICAL(&motorMux);
+}
+
+void rthDrive(uint32_t myGen, int leftPct, int rightPct) {
+  portENTER_CRITICAL(&motorMux);
+  if (rthActive && rthGen == myGen) {
+    currentLeft  = clampPercent(leftPct);
+    currentRight = clampPercent(rightPct);
+    setMotor(L, currentLeft);
+    setMotor(R, currentRight);
+    lastDriveCommandMs = millis();
+  }
+  portEXIT_CRITICAL(&motorMux);
 }
 
 // ─────────────────────────────────────────────────────────────
 //  RTH FreeRTOS Task (runs on Core 0)
 // ─────────────────────────────────────────────────────────────
 void rthTask(void *param) {
+  uint32_t myGen = (uint32_t)(uintptr_t)param;
   Serial.println("[RTH] Task started — heading home.");
   HTTPClient http;
-  uint32_t startMs = millis();
+  uint8_t failCount = 0;
 
-  while (rthActive) {
+  while (rthActive && rthGen == myGen) {
     // Fetch GPS data from GPS ESP8266
     http.begin(String(GPS_URL) + "/gps");
     http.setTimeout(1500);
     int code = http.GET();
 
+    if (!rthActive || rthGen != myGen) {
+      http.end();
+      break;
+    }
+
     if (code == 200) {
+      failCount = 0;
       String body = http.getString();
       bool fix     = jsonBool(body, "fix");
       float curLat = jsonFloat(body, "lat");
       float curLon = jsonFloat(body, "lon");
       float curHdg = jsonFloat(body, "heading_deg", -1.0f);
       bool compassOk = jsonBool(body, "compass_ok");
+      bool hasAge  = jsonFindValueIdx(body, "age_ms") >= 0;
+      float ageMs  = hasAge ? jsonFloat(body, "age_ms", 0.0f) : 0.0f;
 
-      if (!fix) {
-        // No GPS fix — stop and wait
+      if (!fix || (hasAge && ageMs > 5000.0f) ||
+          !isfinite(curLat) || !isfinite(curLon) ||
+          (fabsf(curLat) < 0.0001f && fabsf(curLon) < 0.0001f)) {
+        // No valid/fresh GPS fix — stop and wait
         stopMotors();
-        Serial.println("[RTH] Waiting for GPS fix…");
+        Serial.println("[RTH] Waiting for valid/fresh GPS fix...");
         http.end();
         vTaskDelay(1000 / portTICK_PERIOD_MS);
         continue;
@@ -232,15 +291,15 @@ void rthTask(void *param) {
       if (dist <= RTH_HOME_RADIUS_M) {
         stopMotors();
         rthActive = false;
-        Serial.println("[RTH] ✅ HOME REACHED — motors stopped.");
+        Serial.println("[RTH] HOME REACHED — motors stopped.");
         http.end();
         break;
       }
 
-      // Valid heading from compass?
-      if (!compassOk || curHdg < 0) {
-        // No heading — just drive straight and wait
-        drive(RTH_SPEED, RTH_SPEED);
+      // Valid heading from compass? Never drive blind without a heading.
+      if (!compassOk || !isfinite(curHdg) || curHdg < 0.0f) {
+        stopMotors();
+        Serial.println("[RTH] Waiting for valid compass heading...");
         http.end();
         vTaskDelay(RTH_GPS_POLL_MS / portTICK_PERIOD_MS);
         continue;
@@ -259,17 +318,23 @@ void rthTask(void *param) {
         l = (int)constrain(RTH_SPEED + corr, -100.0f, 100.0f);
         r = (int)constrain(RTH_SPEED - corr, -100.0f, 100.0f);
       }
-      drive(l, r);
+      rthDrive(myGen, l, r);
     } else {
-      Serial.printf("[RTH] GPS poll failed (HTTP %d) — holding course.\n", code);
+      failCount++;
+      Serial.printf("[RTH] GPS poll failed (HTTP %d, fail=%u).\n", code, (unsigned)failCount);
+      if (failCount >= 2) {
+        stopMotors();
+      }
     }
     http.end();
     vTaskDelay(RTH_GPS_POLL_MS / portTICK_PERIOD_MS);
   }
 
-  // Clean up
-  stopMotors();
-  rthTaskHandle = nullptr;
+  // Clean up only if we are still the active generation
+  if (rthGen == myGen) {
+    stopMotors();
+    rthTaskHandle = nullptr;
+  }
   Serial.println("[RTH] Task ended.");
   vTaskDelete(NULL);
 }
@@ -277,17 +342,26 @@ void rthTask(void *param) {
 void startRTH() {
   if (!homeSet) { Serial.println("[RTH] No home set — cannot RTH."); return; }
   if (rthActive) return;
+  uint32_t g = rthGen + 1;
+  rthGen = g;
   rthActive = true;
   // lastDriveCommandMs update prevents the 5s watchdog from fighting RTH
   lastDriveCommandMs = millis();
-  xTaskCreatePinnedToCore(rthTask, "RTH", 8192, nullptr, 1, &rthTaskHandle, 0);
+  BaseType_t res = xTaskCreatePinnedToCore(rthTask, "RTH", 8192, (void *)(uintptr_t)g, 1, &rthTaskHandle, 0);
+  if (res != pdPASS) {
+    rthActive = false;
+    rthTaskHandle = nullptr;
+    Serial.println("[RTH] ERROR: Failed to spawn RTH task!");
+    return;
+  }
   Serial.printf("[RTH] Launched. Home: %.6f, %.6f\n", homeLat, homeLon);
 }
 
 void cancelRTH() {
   if (!rthActive) return;
+  rthGen = rthGen + 1;
   rthActive = false;
-  // rthTaskHandle will self-delete when it sees rthActive == false
+  // rthTaskHandle will self-delete when it sees rthActive == false / generation mismatch
   stopMotors();
   lastDriveCommandMs = millis();
   Serial.println("[RTH] Cancelled by PC command.");
@@ -321,7 +395,7 @@ void saveHome(float lat, float lon) {
 // ─────────────────────────────────────────────────────────────
 void addCors() {
   server.sendHeader("Access-Control-Allow-Origin",  "*");
-  server.sendHeader("Access-Control-Allow-Methods", "GET,OPTIONS");
+  server.sendHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
 }
 void sendJson(String body, int code = 200) {
@@ -364,10 +438,26 @@ void handleRoot() {
 
 void handleDrive() {
   if (rthActive) { sendJson("{\"ok\":false,\"error\":\"RTH active — cancel first\"}",409); return; }
-  if (!server.hasArg("left") || !server.hasArg("right")) {
+  int leftVal = 0;
+  int rightVal = 0;
+  bool hasLeft = server.hasArg("left");
+  bool hasRight = server.hasArg("right");
+  if (hasLeft && hasRight) {
+    leftVal = server.arg("left").toInt();
+    rightVal = server.arg("right").toInt();
+  } else if (server.hasArg("plain")) {
+    const String &body = server.arg("plain");
+    if (jsonFindValueIdx(body, "left") >= 0 && jsonFindValueIdx(body, "right") >= 0) {
+      leftVal = (int)lroundf(jsonFloat(body, "left"));
+      rightVal = (int)lroundf(jsonFloat(body, "right"));
+      hasLeft = true;
+      hasRight = true;
+    }
+  }
+  if (!hasLeft || !hasRight) {
     sendJson("{\"ok\":false,\"error\":\"missing left or right\"}", 400); return;
   }
-  drive(server.arg("left").toInt(), server.arg("right").toInt());
+  drive(leftVal, rightVal);
   sendJson(statusJson());
 }
 
@@ -380,12 +470,37 @@ void handleStop() {
 void handleStatus() { sendJson(statusJson()); }
 
 void handleHomeSet() {
-  if (!server.hasArg("lat") || !server.hasArg("lon")) {
-    sendJson("{\"ok\":false,\"error\":\"missing lat or lon\"}", 400); return;
+  float lat = 0.0f;
+  float lon = 0.0f;
+  if (server.hasArg("lat") && server.hasArg("lon")) {
+    lat = server.arg("lat").toFloat();
+    lon = server.arg("lon").toFloat();
+  } else if (server.hasArg("plain") &&
+             jsonFindValueIdx(server.arg("plain"), "lat") >= 0 &&
+             jsonFindValueIdx(server.arg("plain"), "lon") >= 0) {
+    const String &body = server.arg("plain");
+    lat = jsonFloat(body, "lat");
+    lon = jsonFloat(body, "lon");
+  } else {
+    HTTPClient http;
+    http.begin(String(GPS_URL) + "/gps");
+    http.setTimeout(1500);
+    int code = http.GET();
+    if (code == 200) {
+      String body = http.getString();
+      if (jsonBool(body, "fix")) {
+        lat = jsonFloat(body, "lat");
+        lon = jsonFloat(body, "lon");
+      }
+    }
+    http.end();
+    if (lat == 0.0f && lon == 0.0f) {
+      sendJson("{\"ok\":false,\"error\":\"missing lat/lon and no GPS fix available\"}", 400);
+      return;
+    }
   }
-  float lat = server.arg("lat").toFloat();
-  float lon = server.arg("lon").toFloat();
-  if (lat == 0.0f && lon == 0.0f) {
+  if (!isfinite(lat) || !isfinite(lon) || fabsf(lat) > 90.0f || fabsf(lon) > 180.0f ||
+      (lat == 0.0f && lon == 0.0f)) {
     sendJson("{\"ok\":false,\"error\":\"invalid coordinates\"}", 400); return;
   }
   saveHome(lat, lon);
@@ -466,14 +581,19 @@ void checkWifi() {
 void setupRoutes() {
   server.on("/",            HTTP_GET,     handleRoot);
   server.on("/drive",       HTTP_GET,     handleDrive);
+  server.on("/drive",       HTTP_POST,    handleDrive);
   server.on("/drive",       HTTP_OPTIONS, handleOptions);
   server.on("/stop",        HTTP_GET,     handleStop);
+  server.on("/stop",        HTTP_POST,    handleStop);
   server.on("/status",      HTTP_GET,     handleStatus);
   server.on("/ping",        HTTP_GET,     handleStatus);
   server.on("/home/set",    HTTP_GET,     handleHomeSet);
+  server.on("/home/set",    HTTP_POST,    handleHomeSet);
   server.on("/home/get",    HTTP_GET,     handleHomeGet);
   server.on("/rth",         HTTP_GET,     handleRTH);
+  server.on("/rth",         HTTP_POST,    handleRTH);
   server.on("/rth/cancel",  HTTP_GET,     handleRTHCancel);
+  server.on("/rth/cancel",  HTTP_POST,    handleRTHCancel);
   server.onNotFound(handleNotFound);
   server.begin();
 }
