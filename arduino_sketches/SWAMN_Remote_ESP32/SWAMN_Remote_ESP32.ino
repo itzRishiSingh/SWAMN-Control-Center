@@ -53,6 +53,15 @@ uint32_t lastWsTickMs    = 0;
 uint32_t lastLedMs       = 0;
 bool     ledState        = false;
 bool     lastDriveActive = false;
+bool     estopLatched    = false;
+uint32_t lastCommandMs   = 0;
+
+struct CachedWaypoint {
+  double lat;
+  double lon;
+};
+CachedWaypoint cachedWps[MAX_WAYPOINTS];
+uint8_t        cachedWpCount = 0;
 
 uint32_t lastClientDriveSid = 0;
 uint32_t lastClientDriveSeq = 0;
@@ -244,6 +253,7 @@ bool enqueueReliable(uint8_t type, const void *payload, uint8_t len) {
 }
 
 void enqueueModeCmd(uint8_t modeCmd, double latDeg, double lonDeg, uint16_t paramM, int32_t rawLatOverride, bool useRawLat) {
+  lastCommandMs = millis();
   ModePayload m = {};
   m.mode    = modeCmd;
   m.lat_e7  = useRawLat ? rawLatOverride : (int32_t)llround(latDeg * 1e7);
@@ -254,6 +264,8 @@ void enqueueModeCmd(uint8_t modeCmd, double latDeg, double lonDeg, uint16_t para
 
 void sendStopEstop() {
   clearReliableQueue();
+  estopLatched  = true;
+  lastCommandMs = millis();
   DrivePayload d = {0, 0, 1};
   relCur.type = PKT_DRIVE;
   relCur.len  = sizeof(d);
@@ -297,8 +309,10 @@ void dispatchDrive(int leftPct, int rightPct, bool estop, uint32_t sid, uint32_t
     sendStopEstop();
     return;
   }
+  lastCommandMs = millis();
   int8_t l = (int8_t)constrain(leftPct, -100, 100);
   int8_t r = (int8_t)constrain(rightPct, -100, 100);
+  if (l != 0 || r != 0) estopLatched = false;
 
   if (sid > 0 && seq > 0 && (l != 0 || r != 0)) {
     if (sid != lastClientDriveSid) {
@@ -592,6 +606,68 @@ void pollRadioRx() {
 #endif
 }
 
+// ── Shared Waypoint Queue & JSON Helpers ──────────────────────────────────────
+void queueWaypointClear() {
+  cachedWpCount = 0;
+  enqueueModeCmd(MODE_CMD_WP_CLEAR, 0.0, 0.0, 0, 0, false);
+}
+
+void queueWaypointSet(const double *lats, const double *lons, uint8_t count) {
+  uint8_t n = (count > MAX_WAYPOINTS) ? MAX_WAYPOINTS : count;
+  cachedWpCount = n;
+  for (uint8_t i = 0; i < n; i++) {
+    cachedWps[i].lat = lats[i];
+    cachedWps[i].lon = lons[i];
+    WaypointPayload wp = {};
+    wp.index  = i;
+    wp.total  = n;
+    wp.lat_e7 = (int32_t)llround(lats[i] * 1e7);
+    wp.lon_e7 = (int32_t)llround(lons[i] * 1e7);
+    enqueueReliable(PKT_WAYPOINT_ADD, &wp, sizeof(wp));
+  }
+}
+
+bool parseWaypointArray(const char *json, double *lats, double *lons, uint8_t maxCount, uint8_t &outCount) {
+  outCount = 0;
+  if (!json || !*json) return false;
+  const char *arr = json;
+  while (*arr == ' ' || *arr == '\t' || *arr == '\r' || *arr == '\n') arr++;
+  if (*arr != '[') {
+    arr = jsonFindKey(json, "points");
+    if (!arr || *arr != '[') arr = jsonFindKey(json, "waypoints");
+    if (!arr || *arr != '[') arr = jsonFindKey(json, "wps");
+    if (!arr || *arr != '[') arr = jsonFindKey(json, "corners");
+  }
+  if (!arr || *arr != '[') return false;
+
+  const char *p = arr + 1;
+  while (*p && *p != ']' && outCount < maxCount) {
+    if (*p == '{') {
+      const char *endObj = strchr(p, '}');
+      if (!endObj) break;
+      size_t objLen = (size_t)(endObj - p + 1);
+      char objBuf[128];
+      if (objLen < sizeof(objBuf)) {
+        memcpy(objBuf, p, objLen);
+        objBuf[objLen] = '\0';
+        double la = 0.0, lo = 0.0;
+        if (jsonGetNum(objBuf, "lat", la) && jsonGetNum(objBuf, "lon", lo)) {
+          if (isfinite(la) && isfinite(lo) && fabs(la) <= 90.0 && fabs(lo) <= 180.0 &&
+              (fabs(la) > 0.0001 || fabs(lo) > 0.0001)) {
+            lats[outCount] = la;
+            lons[outCount] = lo;
+            outCount++;
+          }
+        }
+      }
+      p = endObj + 1;
+    } else {
+      p++;
+    }
+  }
+  return true;
+}
+
 // ── WebSocket Message Handler ─────────────────────────────────────────────────
 void onWsMessage(uint8_t clientIdx, const char *msg) {
   (void)clientIdx;
@@ -705,66 +781,97 @@ void onWsMessage(uint8_t clientIdx, const char *msg) {
   }
 
   if (strcmp(op, "mission") == 0) {
-    const char *wpsVal = jsonFindKey(msg, "wps");
-    if (!wpsVal || *wpsVal != '[') return;
-
     double lats[MAX_WAYPOINTS];
     double lons[MAX_WAYPOINTS];
     uint8_t count = 0;
+    if (!parseWaypointArray(msg, lats, lons, MAX_WAYPOINTS, count) || count == 0) return;
 
-    const char *p = wpsVal + 1;
-    while (*p && *p != ']' && count < MAX_WAYPOINTS) {
-      if (*p == '{') {
-        const char *endObj = strchr(p, '}');
-        if (!endObj) break;
-        size_t objLen = (size_t)(endObj - p + 1);
-        char objBuf[128];
-        if (objLen < sizeof(objBuf)) {
-          memcpy(objBuf, p, objLen);
-          objBuf[objLen] = '\0';
-          double la = 0.0, lo = 0.0;
-          if (jsonGetNum(objBuf, "lat", la) && jsonGetNum(objBuf, "lon", lo)) {
-            if (isfinite(la) && isfinite(lo) && fabs(la) <= 90.0 && fabs(lo) <= 180.0 &&
-                (fabs(la) > 0.0001 || fabs(lo) > 0.0001)) {
-              lats[count] = la;
-              lons[count] = lo;
-              count++;
-            }
-          }
-        }
-        p = endObj + 1;
-      } else {
-        p++;
-      }
-    }
-
-    if (count == 0) return;
     bool rthEnd = true, loop = false;
     jsonGetBoolInt(msg, "rth_end", rthEnd);
     jsonGetBoolInt(msg, "loop", loop);
 
-    enqueueModeCmd(MODE_CMD_WP_CLEAR, 0.0, 0.0, 0, 0, false);
-    for (uint8_t i = 0; i < count; i++) {
-      WaypointPayload wp = {};
-      wp.index  = i;
-      wp.total  = count;
-      wp.lat_e7 = (int32_t)llround(lats[i] * 1e7);
-      wp.lon_e7 = (int32_t)llround(lons[i] * 1e7);
-      enqueueReliable(PKT_WAYPOINT_ADD, &wp, sizeof(wp));
-    }
+    queueWaypointClear();
+    queueWaypointSet(lats, lons, count);
     uint16_t flagsParam = (uint16_t)(0x04 | 0x08 | (rthEnd ? 0x01 : 0x00) | (loop ? 0x02 : 0x00));
     enqueueModeCmd(MODE_CMD_MISSION, 0.0, 0.0, flagsParam, 0, false);
   }
 }
 
-// ── HTTP Server Handlers ──────────────────────────────────────────────────────
-void sendHttpJson(const char *body, int code = 200) {
+// ── HTTP Server Helpers & Handlers ────────────────────────────────────────────
+void sendHttpCorsHeaders() {
   httpServer.sendHeader("Access-Control-Allow-Origin", "*");
+  httpServer.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  httpServer.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+}
+
+void sendHttpJson(const char *body, int code = 200) {
+  sendHttpCorsHeaders();
   httpServer.send(code, "application/json", body);
+}
+
+bool httpGetNum(const char *key, double &outVal) {
+  if (httpServer.hasArg(key)) {
+    String s = httpServer.arg(key);
+    s.trim();
+    if (s.length() > 0) {
+      char *endp = nullptr;
+      double d = strtod(s.c_str(), &endp);
+      if (endp != s.c_str()) {
+        outVal = d;
+        return true;
+      }
+    }
+  }
+  if (httpServer.hasArg("plain")) {
+    return jsonGetNum(httpServer.arg("plain").c_str(), key, outVal);
+  }
+  return false;
+}
+
+bool httpGetBool(const char *key, bool &outVal) {
+  if (httpServer.hasArg(key)) {
+    String s = httpServer.arg(key);
+    s.trim();
+    s.toLowerCase();
+    if (s == "1" || s == "true" || s == "yes") { outVal = true; return true; }
+    if (s == "0" || s == "false" || s == "no") { outVal = false; return true; }
+  }
+  if (httpServer.hasArg("plain")) {
+    return jsonGetBoolInt(httpServer.arg("plain").c_str(), key, outVal);
+  }
+  return false;
+}
+
+const char *headingCardinal(float deg) {
+  static const char *dirs[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+  float norm = fmodf(fmodf(deg, 360.0f) + 360.0f, 360.0f);
+  int idx = ((int)lroundf(norm / 45.0f)) & 7;
+  return dirs[idx];
+}
+
+const char *currentModeStr() {
+  if (estopLatched) return "estop";
+  if ((lastTlm.flags & TLM_FLAG_RTH_ACTIVE) != 0) return "rth";
+  if ((lastTlm.flags & TLM_FLAG_MISSION_ACT) != 0) return "patrol";
+  if ((lastTlm.flags & TLM_FLAG_LOITER_ACTIVE) != 0) return "loiter";
+  if (lastFs.extra_mode == EXTRA_MODE_HDG_HOLD) return "heading_hold";
+  if (lastFs.extra_mode == EXTRA_MODE_CRUISE)   return "cruise";
+  if (lastFs.extra_mode == EXTRA_MODE_ORBIT)    return "orbit";
+  return "manual";
 }
 
 void handleRoot() {
   httpServer.send_P(200, "text/html", SWAMN_INDEX_HTML);
+}
+
+void handlePing() {
+  uint32_t now = millis();
+  bool linkOk = boatRxEver && ((now - lastBoatRxMs) < LINK_TIMEOUT_MS);
+  char buf[160];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":true,\"pong\":true,\"device\":\"SWAMN_Remote_ESP32\",\"link_alive\":%s}",
+           linkOk ? "true" : "false");
+  sendHttpJson(buf);
 }
 
 void handleApiGps() {
@@ -775,16 +882,51 @@ void handleApiGps() {
 
 void handleStatus() {
   uint32_t now = millis();
-  bool linkOk = boatRxEver && ((now - lastBoatRxMs) < LINK_TIMEOUT_MS);
-  char buf[256];
+  bool linkOk      = boatRxEver && ((now - lastBoatRxMs) < LINK_TIMEOUT_MS);
+  bool rthAct      = (lastTlm.flags & TLM_FLAG_RTH_ACTIVE) != 0;
+  bool loiterAct   = (lastTlm.flags & TLM_FLAG_LOITER_ACTIVE) != 0;
+  bool patrolAct   = (lastTlm.flags & TLM_FLAG_MISSION_ACT) != 0;
+  bool fenceAct    = ((lastTlm.flags & TLM_FLAG_FENCE_ACTIVE) != 0) || (lastHome.fence_active != 0);
+  bool fenceBreach = ((lastTlm.flags & TLM_FLAG_FENCE_BREACH) != 0) || (lastHome.fence_breach != 0);
+  bool homeSet     = ((lastTlm.flags & TLM_FLAG_HOME_SET) != 0) || (lastHome.home_set != 0);
+  double hLat      = (double)lastHome.home_lat_e7 * 1e-7;
+  double hLon      = (double)lastHome.home_lon_e7 * 1e-7;
+  uint32_t msCmd   = (lastCommandMs > 0) ? (now - lastCommandMs) : 0UL;
+
+  char buf[768];
   snprintf(buf, sizeof(buf),
-           "{\"device\":\"swamn_remote\",\"link\":\"%s\",\"link_ok\":%s,"
-           "\"ip\":\"%s\",\"ap_clients\":%u,\"ws_clients\":%u}",
+           "{\"ok\":true,\"device\":\"SWAMN_Remote_ESP32\",\"link\":\"%s\",\"link_ok\":%s,\"link_alive\":%s,"
+           "\"ip\":\"%s\",\"ap_clients\":%u,\"ws_clients\":%u,"
+           "\"left\":%d,\"right\":%d,\"estop\":%s,\"mode\":\"%s\","
+           "\"rth_active\":%s,\"boat_rth\":%s,\"loiter_active\":%s,"
+           "\"patrol_active\":%s,\"patrol_wp\":%u,\"patrol_total\":%u,"
+           "\"geofence_active\":%s,\"geofence_breach\":%s,"
+           "\"home_set\":%s,\"home_lat\":%.7f,\"home_lon\":%.7f,"
+           "\"ms_since_command\":%lu,\"vbat\":%.2f,\"trim\":%d,"
+           "\"idle_rth_s\":%u,\"idle_rem_s\":%u,\"link_rth_s\":%u,\"link_rem_s\":%u}",
            (SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW",
+           linkOk ? "true" : "false",
            linkOk ? "true" : "false",
            WiFi.softAPIP().toString().c_str(),
            (unsigned)WiFi.softAPgetStationNum(),
-           (unsigned)wsServer.connectedCount());
+           (unsigned)wsServer.connectedCount(),
+           (int)lastTlm.left_spd, (int)lastTlm.right_spd,
+           estopLatched ? "true" : "false",
+           currentModeStr(),
+           rthAct ? "true" : "false",
+           rthAct ? "true" : "false",
+           loiterAct ? "true" : "false",
+           patrolAct ? "true" : "false",
+           (unsigned)lastTlm.wp_idx, (unsigned)lastTlm.wp_total,
+           fenceAct ? "true" : "false",
+           fenceBreach ? "true" : "false",
+           homeSet ? "true" : "false",
+           hLat, hLon,
+           (unsigned long)msCmd,
+           (float)lastTlm.vbat_mv * 0.001f,
+           (int)lastFs.motor_trim,
+           (unsigned)lastFs.idle_rth_s, (unsigned)lastFs.idle_rem_s,
+           (unsigned)lastFs.link_rth_s, (unsigned)lastFs.link_rem_s);
   sendHttpJson(buf);
 }
 
@@ -845,7 +987,7 @@ void handleApiFenceOff() {
 }
 
 void handleApiWpClear() {
-  enqueueModeCmd(MODE_CMD_WP_CLEAR, 0.0, 0.0, 0, 0, false);
+  queueWaypointClear();
   sendHttpJson("{\"ok\":true}");
 }
 
@@ -949,29 +1091,425 @@ void handleApiOrbit() {
   sendHttpJson("{\"ok\":true}");
 }
 
+// ── PC Control Center Compatibility Handlers ──────────────────────────────────
+void handlePcGpsCompass() {
+  uint32_t now = millis();
+  bool linkOk    = boatRxEver && ((now - lastBoatRxMs) < LINK_TIMEOUT_MS);
+  bool fix       = (lastTlm.flags & TLM_FLAG_GPS_FIX) != 0;
+  bool compassOk = (lastTlm.flags & TLM_FLAG_COMPASS_OK) != 0;
+  bool calAct    = (lastCal.active != 0) || (lastTlm.cal_active != 0);
+
+  double lat  = (double)lastTlm.lat_e7 * 1e-7;
+  double lon  = (double)lastTlm.lon_e7 * 1e-7;
+  float  spd  = (float)lastTlm.speed_cms * 0.036f;
+  float  hdg  = (float)lastTlm.heading_cdeg * 0.01f;
+  float  magH = (float)lastTlm.mag_hdg_cdeg * 0.01f;
+  float  crs  = (float)lastTlm.course_cdeg * 0.01f;
+  float  hdop = (float)lastTlm.hdop_c * 0.01f;
+  uint32_t ageMs = boatRxEver ? (now - lastBoatRxMs) : 0UL;
+  const char *hdgSrc = compassOk ? "qmc5883l" : ((fix && spd > 0.5f) ? "gps_course" : "none");
+
+  char buf[512];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":true,\"device\":\"SWAMN_Remote_ESP32\",\"link_ok\":%s,"
+           "\"fix\":%s,\"lat\":%.7f,\"lon\":%.7f,\"sats\":%u,\"hdop\":%.2f,\"speed_kmph\":%.2f,"
+           "\"heading_deg\":%.2f,\"heading_cardinal\":\"%s\",\"fused_heading_deg\":%.2f,"
+           "\"mag_heading_deg\":%.2f,\"course_deg\":%.2f,"
+           "\"compass_ok\":%s,\"calibrating\":%s,\"age_ms\":%lu,\"heading_source\":\"%s\"}",
+           linkOk ? "true" : "false",
+           fix ? "true" : "false",
+           lat, lon, (unsigned)lastTlm.sats, hdop, spd,
+           hdg, headingCardinal(hdg), hdg, magH, crs,
+           compassOk ? "true" : "false",
+           calAct ? "true" : "false",
+           (unsigned long)ageMs, hdgSrc);
+  sendHttpJson(buf);
+}
+
+void handlePcDrive() {
+  double l = 0.0, r = 0.0, sidD = 0.0, seqD = 0.0;
+  bool estop = false;
+  httpGetNum("left", l);
+  httpGetNum("right", r);
+  httpGetNum("sid", sidD);
+  httpGetNum("seq", seqD);
+  httpGetBool("estop", estop);
+  int li = constrain((int)lround(l), -100, 100);
+  int ri = constrain((int)lround(r), -100, 100);
+  dispatchDrive(li, ri, estop, (uint32_t)sidD, (uint32_t)seqD);
+  char buf[96];
+  snprintf(buf, sizeof(buf), "{\"ok\":true,\"left\":%d,\"right\":%d}", li, ri);
+  sendHttpJson(buf);
+}
+
+void handlePcStop() {
+  bool estop = false;
+  httpGetBool("estop", estop);
+  if (estop) {
+    sendStopEstop();
+    sendHttpJson("{\"ok\":true,\"estop\":true}");
+    return;
+  }
+  lastCommandMs   = millis();
+  lastDriveActive = false;
+  DrivePayload d = {0, 0, 0};
+  sendPacketImmediate(PKT_DRIVE, &d, sizeof(d));
+  sendHttpJson("{\"ok\":true,\"estop\":false}");
+}
+
+void handlePcEstop() {
+  sendStopEstop();
+  sendHttpJson("{\"ok\":true,\"estop\":true,\"estop_latched\":true}");
+}
+
+void handlePcEstopClear() {
+  estopLatched    = false;
+  lastCommandMs   = millis();
+  lastDriveActive = false;
+  DrivePayload d = {0, 0, 0};
+  sendPacketImmediate(PKT_DRIVE, &d, sizeof(d));
+  sendHttpJson("{\"ok\":true,\"estop\":false,\"estop_latched\":false}");
+}
+
+void handlePcHomeSet() {
+  double lat = 0.0, lon = 0.0;
+  httpGetNum("lat", lat);
+  httpGetNum("lon", lon);
+  bool hasLL = (fabs(lat) > 0.0001 || fabs(lon) > 0.0001);
+  enqueueModeCmd(hasLL ? MODE_CMD_SETHOME_LL : MODE_CMD_SETHOME_CUR, lat, lon, 0, 0, false);
+
+  double outLat = hasLL ? lat : ((lastTlm.flags & TLM_FLAG_GPS_FIX) ? (double)lastTlm.lat_e7 * 1e-7 : 0.0);
+  double outLon = hasLL ? lon : ((lastTlm.flags & TLM_FLAG_GPS_FIX) ? (double)lastTlm.lon_e7 * 1e-7 : 0.0);
+  if (hasLL || (lastTlm.flags & TLM_FLAG_GPS_FIX)) {
+    char buf[160];
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"set\":true,\"lat\":%.7f,\"lon\":%.7f}", outLat, outLon);
+    sendHttpJson(buf);
+  } else {
+    sendHttpJson("{\"ok\":true,\"set\":false,\"lat\":null,\"lon\":null}");
+  }
+}
+
+void handlePcHomeGet() {
+  bool homeSet = ((lastTlm.flags & TLM_FLAG_HOME_SET) != 0) || (lastHome.home_set != 0);
+  if (homeSet) {
+    double hLat = (double)lastHome.home_lat_e7 * 1e-7;
+    double hLon = (double)lastHome.home_lon_e7 * 1e-7;
+    char buf[160];
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"set\":true,\"home_set\":true,\"lat\":%.7f,\"lon\":%.7f}", hLat, hLon);
+    sendHttpJson(buf);
+  } else {
+    sendHttpJson("{\"ok\":true,\"set\":false,\"home_set\":false,\"lat\":null,\"lon\":null}");
+  }
+}
+
+void handlePcLoiter() {
+  double lat = 0.0, lon = 0.0, rad = 2.0;
+  httpGetNum("lat", lat);
+  httpGetNum("lon", lon);
+  httpGetNum("radius", rad);
+  uint16_t rM = (uint16_t)constrain((long)lround(rad > 0.0 ? rad : 2.0), 1L, 500L);
+  enqueueModeCmd(MODE_CMD_LOITER, lat, lon, rM, 0, false);
+  char buf[128];
+  snprintf(buf, sizeof(buf), "{\"ok\":true,\"loiter_active\":true,\"radius\":%u}", (unsigned)rM);
+  sendHttpJson(buf);
+}
+
+void handlePcLoiterCancel() {
+  enqueueModeCmd(MODE_CMD_MANUAL, 0.0, 0.0, 0, 0, false);
+  sendHttpJson("{\"ok\":true,\"loiter_active\":false}");
+}
+
+void handlePcWaypointsGet() {
+  char buf[1536];
+  int pos = snprintf(buf, sizeof(buf), "{\"ok\":true,\"count\":%u,\"points\":[", (unsigned)cachedWpCount);
+  if (pos < 0) pos = 0;
+  for (uint8_t i = 0; i < cachedWpCount && (size_t)pos + 64 < sizeof(buf); i++) {
+    int w = snprintf(buf + pos, sizeof(buf) - (size_t)pos,
+                     "%s{\"lat\":%.7f,\"lon\":%.7f}",
+                     (i > 0) ? "," : "", cachedWps[i].lat, cachedWps[i].lon);
+    if (w > 0) pos += w;
+  }
+  snprintf(buf + pos, sizeof(buf) - (size_t)pos, "]}");
+  sendHttpJson(buf);
+}
+
+void handlePcWaypointsPost() {
+  if (!httpServer.hasArg("plain")) {
+    sendHttpJson("{\"ok\":false,\"error\":\"missing json body\"}", 400);
+    return;
+  }
+  double lats[MAX_WAYPOINTS];
+  double lons[MAX_WAYPOINTS];
+  uint8_t count = 0;
+  if (!parseWaypointArray(httpServer.arg("plain").c_str(), lats, lons, MAX_WAYPOINTS, count)) {
+    sendHttpJson("{\"ok\":false,\"error\":\"invalid waypoints payload\"}", 400);
+    return;
+  }
+  queueWaypointClear();
+  if (count > 0) {
+    queueWaypointSet(lats, lons, count);
+  }
+  char buf[96];
+  snprintf(buf, sizeof(buf), "{\"ok\":true,\"count\":%u,\"waypoints\":%u}", (unsigned)count, (unsigned)count);
+  sendHttpJson(buf);
+}
+
+void handlePcWaypointsClear() {
+  queueWaypointClear();
+  sendHttpJson("{\"ok\":true,\"count\":0}");
+}
+
+void handlePcPatrol() {
+  uint8_t count = cachedWpCount;
+  if (httpServer.hasArg("plain")) {
+    double lats[MAX_WAYPOINTS];
+    double lons[MAX_WAYPOINTS];
+    uint8_t parsedCount = 0;
+    if (parseWaypointArray(httpServer.arg("plain").c_str(), lats, lons, MAX_WAYPOINTS, parsedCount) && parsedCount > 0) {
+      queueWaypointClear();
+      queueWaypointSet(lats, lons, parsedCount);
+      count = parsedCount;
+    }
+  }
+  bool loop   = false;
+  bool rthEnd = true;
+  httpGetBool("loop", loop);
+  if (!httpGetBool("rth_after", rthEnd)) {
+    httpGetBool("rth_end", rthEnd);
+  }
+  uint16_t flagsParam = (uint16_t)(0x04 | 0x08 | (rthEnd ? 0x01 : 0x00) | (loop ? 0x02 : 0x00));
+  enqueueModeCmd(MODE_CMD_MISSION, 0.0, 0.0, flagsParam, 0, false);
+
+  char buf[160];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":true,\"status\":\"ok\",\"waypoints\":%u,\"loop\":%s,\"rth_after\":%s}",
+           (unsigned)count, loop ? "true" : "false", rthEnd ? "true" : "false");
+  sendHttpJson(buf);
+}
+
+void handlePcPatrolCancel() {
+  enqueueModeCmd(MODE_CMD_MANUAL, 0.0, 0.0, 0, 0, false);
+  sendHttpJson("{\"ok\":true,\"patrol_active\":false}");
+}
+
+void handlePcPatrolStatus() {
+  bool patrolAct = (lastTlm.flags & TLM_FLAG_MISSION_ACT) != 0;
+  uint8_t total  = lastTlm.wp_total;
+  uint8_t idx    = lastTlm.wp_idx;
+  int pct        = (total > 0) ? (int)((idx * 100U) / total) : 0;
+  char buf[160];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":true,\"patrol_active\":%s,\"waypoint_index\":%u,\"total_waypoints\":%u,\"percent_done\":%d}",
+           patrolAct ? "true" : "false", (unsigned)idx, (unsigned)total, pct);
+  sendHttpJson(buf);
+}
+
+void handlePcFenceSet() {
+  double lat = 0.0, lon = 0.0, rad = 60.0;
+  httpGetNum("lat", lat);
+  httpGetNum("lon", lon);
+  httpGetNum("radius", rad);
+  uint16_t rM = (uint16_t)constrain((long)lround(rad > 0.0 ? rad : 60.0), 5L, 5000L);
+  enqueueModeCmd(MODE_CMD_FENCE_SET, lat, lon, rM, 0, false);
+  char buf[160];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":true,\"active\":true,\"center_lat\":%.7f,\"center_lon\":%.7f,\"radius_m\":%u}",
+           lat, lon, (unsigned)rM);
+  sendHttpJson(buf);
+}
+
+void handlePcFenceStatus() {
+  bool fenceAct    = ((lastTlm.flags & TLM_FLAG_FENCE_ACTIVE) != 0) || (lastHome.fence_active != 0);
+  bool fenceBreach = ((lastTlm.flags & TLM_FLAG_FENCE_BREACH) != 0) || (lastHome.fence_breach != 0);
+  char buf[160];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":true,\"active\":%s,\"inside\":%s,\"breach\":%s,\"distance_m\":%u,\"radius_m\":%u}",
+           fenceAct ? "true" : "false",
+           fenceBreach ? "false" : "true",
+           fenceBreach ? "true" : "false",
+           (unsigned)lastHome.fence_dist_m,
+           (unsigned)lastHome.fence_radius_m);
+  sendHttpJson(buf);
+}
+
+void handlePcFenceOff() {
+  enqueueModeCmd(MODE_CMD_FENCE_OFF, 0.0, 0.0, 0, 0, false);
+  sendHttpJson("{\"ok\":true,\"active\":false}");
+}
+
+void handlePcHeadingHold() {
+  bool cancel = false, off = false;
+  httpGetBool("cancel", cancel);
+  httpGetBool("off", off);
+  if (cancel || off) {
+    enqueueModeCmd(MODE_CMD_MANUAL, 0.0, 0.0, 0, 0, false);
+    sendHttpJson("{\"ok\":true,\"stopped\":true}");
+    return;
+  }
+  double deg = -1.0, spdD = 35.0;
+  httpGetNum("deg", deg);
+  httpGetNum("speed", spdD);
+  int spd = constrain((int)lround(spdD), 0, 100);
+  int32_t rawLat = -1;
+  if (deg >= 0.0) {
+    double norm = fmod(fmod(deg, 360.0) + 360.0, 360.0);
+    rawLat = (int32_t)lround(norm * 100.0);
+  }
+  enqueueModeCmd(MODE_CMD_HEADING_HOLD, 0.0, 0.0, (uint16_t)spd, rawLat, true);
+  char buf[128];
+  snprintf(buf, sizeof(buf), "{\"ok\":true,\"deg\":%.1f,\"speed\":%d}", deg, spd);
+  sendHttpJson(buf);
+}
+
+void handlePcCruise() {
+  bool cancel = false, off = false;
+  httpGetBool("cancel", cancel);
+  httpGetBool("off", off);
+  if (cancel || off) {
+    enqueueModeCmd(MODE_CMD_MANUAL, 0.0, 0.0, 0, 0, false);
+    sendHttpJson("{\"ok\":true,\"stopped\":true}");
+    return;
+  }
+  double spdD = 45.0;
+  httpGetNum("speed", spdD);
+  int spd = constrain((int)lround(spdD), 10, 100);
+  enqueueModeCmd(MODE_CMD_CRUISE_FWD, 0.0, 0.0, (uint16_t)spd, 0, false);
+  char buf[96];
+  snprintf(buf, sizeof(buf), "{\"ok\":true,\"speed\":%d}", spd);
+  sendHttpJson(buf);
+}
+
+void handlePcOrbit() {
+  bool cancel = false, off = false;
+  httpGetBool("cancel", cancel);
+  httpGetBool("off", off);
+  if (cancel || off) {
+    enqueueModeCmd(MODE_CMD_MANUAL, 0.0, 0.0, 0, 0, false);
+    sendHttpJson("{\"ok\":true,\"stopped\":true}");
+    return;
+  }
+  double lat = 0.0, lon = 0.0, rad = 12.0;
+  bool cw = true;
+  httpGetNum("lat", lat);
+  httpGetNum("lon", lon);
+  httpGetNum("radius", rad);
+  httpGetBool("cw", cw);
+  uint16_t rM = (uint16_t)constrain((long)lround(rad > 0.0 ? rad : 12.0), 2L, 500L);
+  enqueueModeCmd(MODE_CMD_ORBIT, lat, lon, rM, 0, false);
+  char buf[160];
+  snprintf(buf, sizeof(buf), "{\"ok\":true,\"lat\":%.7f,\"lon\":%.7f,\"radius\":%u,\"cw\":%s}",
+           lat, lon, (unsigned)rM, cw ? "true" : "false");
+  sendHttpJson(buf);
+}
+
+void handlePcTrim() {
+  double val = 0.0, lTrim = 0.0, rTrim = 0.0;
+  bool hasVal  = httpGetNum("val", val) || httpGetNum("trim", val);
+  bool hasL    = httpGetNum("l", lTrim);
+  bool hasR    = httpGetNum("r", rTrim);
+
+  int tr = (int)stagedFs.motor_trim;
+  if (hasVal) {
+    tr = constrain((int)lround(val), -20, 20);
+  } else if (hasL || hasR) {
+    tr = constrain((int)lround(rTrim - lTrim), -20, 20);
+  } else {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"trim\":%d}", tr);
+    sendHttpJson(buf);
+    return;
+  }
+  stagedFs.motor_trim = (int8_t)tr;
+  enqueueModeCmd(MODE_CMD_TRIM_SET, 0.0, 0.0, (uint16_t)(tr + 100), 0, false);
+  char buf[64];
+  snprintf(buf, sizeof(buf), "{\"ok\":true,\"trim\":%d}", tr);
+  sendHttpJson(buf);
+}
+
 void setupHttpAndWs() {
-  httpServer.on("/",                       HTTP_GET, handleRoot);
-  httpServer.on("/status",                 HTTP_GET, handleStatus);
-  httpServer.on("/api/gps",                HTTP_GET, handleApiGps);
-  httpServer.on("/api/drive",              HTTP_GET, handleApiDrive);
-  httpServer.on("/api/stop",               HTTP_GET, handleApiStop);
-  httpServer.on("/api/rth",                HTTP_GET, handleApiRth);
-  httpServer.on("/api/rth/cancel",         HTTP_GET, handleApiRthCancel);
-  httpServer.on("/api/home/set",           HTTP_GET, handleApiHomeSet);
-  httpServer.on("/api/loiter",             HTTP_GET, handleApiLoiter);
-  httpServer.on("/api/geofence/set",       HTTP_GET, handleApiFenceSet);
-  httpServer.on("/api/geofence/off",       HTTP_GET, handleApiFenceOff);
-  httpServer.on("/api/waypoints/clear",    HTTP_GET, handleApiWpClear);
-  httpServer.on("/api/waypoints/add",      HTTP_GET, handleApiWpAdd);
-  httpServer.on("/api/waypoints/start",    HTTP_GET, handleApiWpStart);
-  httpServer.on("/api/compass/calibrate",  HTTP_GET, handleApiCompassCal);
-  httpServer.on("/api/failsafe",           HTTP_GET, handleApiFailsafe);
-  httpServer.on("/api/failsafe/ping",      HTTP_GET, handleApiFailsafePing);
-  httpServer.on("/api/trim",               HTTP_GET, handleApiTrim);
-  httpServer.on("/api/hdg_hold",           HTTP_GET, handleApiHdgHold);
-  httpServer.on("/api/cruise",             HTTP_GET, handleApiCruise);
-  httpServer.on("/api/orbit",              HTTP_GET, handleApiOrbit);
+  httpServer.on("/",                       HTTP_GET,  handleRoot);
+  httpServer.on("/ping",                   HTTP_GET,  handlePing);
+  httpServer.on("/status",                 HTTP_GET,  handleStatus);
+
+  // Native Shore Ground Station /api/* routes (kept 100% intact)
+  httpServer.on("/api/gps",                HTTP_GET,  handleApiGps);
+  httpServer.on("/api/drive",              HTTP_GET,  handleApiDrive);
+  httpServer.on("/api/stop",               HTTP_GET,  handleApiStop);
+  httpServer.on("/api/rth",                HTTP_GET,  handleApiRth);
+  httpServer.on("/api/rth/cancel",         HTTP_GET,  handleApiRthCancel);
+  httpServer.on("/api/home/set",           HTTP_GET,  handleApiHomeSet);
+  httpServer.on("/api/loiter",             HTTP_GET,  handleApiLoiter);
+  httpServer.on("/api/geofence/set",       HTTP_GET,  handleApiFenceSet);
+  httpServer.on("/api/geofence/off",       HTTP_GET,  handleApiFenceOff);
+  httpServer.on("/api/waypoints/clear",    HTTP_GET,  handleApiWpClear);
+  httpServer.on("/api/waypoints/add",      HTTP_GET,  handleApiWpAdd);
+  httpServer.on("/api/waypoints/start",    HTTP_GET,  handleApiWpStart);
+  httpServer.on("/api/compass/calibrate",  HTTP_GET,  handleApiCompassCal);
+  httpServer.on("/api/failsafe",           HTTP_GET,  handleApiFailsafe);
+  httpServer.on("/api/failsafe/ping",      HTTP_GET,  handleApiFailsafePing);
+  httpServer.on("/api/trim",               HTTP_GET,  handleApiTrim);
+  httpServer.on("/api/hdg_hold",           HTTP_GET,  handleApiHdgHold);
+  httpServer.on("/api/cruise",             HTTP_GET,  handleApiCruise);
+  httpServer.on("/api/orbit",              HTTP_GET,  handleApiOrbit);
+
+  // PC Control Center & WebServer compatibility routes
+  httpServer.on("/gps",                    HTTP_GET,  handlePcGpsCompass);
+  httpServer.on("/gps/smooth",             HTTP_GET,  handlePcGpsCompass);
+  httpServer.on("/compass",                HTTP_GET,  handlePcGpsCompass);
+  httpServer.on("/compass/calibrate",      HTTP_GET,  handleApiCompassCal);
+  httpServer.on("/compass/calibrate",      HTTP_POST, handleApiCompassCal);
+  httpServer.on("/drive",                  HTTP_GET,  handlePcDrive);
+  httpServer.on("/drive",                  HTTP_POST, handlePcDrive);
+  httpServer.on("/stop",                   HTTP_GET,  handlePcStop);
+  httpServer.on("/stop",                   HTTP_POST, handlePcStop);
+  httpServer.on("/estop",                  HTTP_GET,  handlePcEstop);
+  httpServer.on("/estop",                  HTTP_POST, handlePcEstop);
+  httpServer.on("/estop/clear",            HTTP_GET,  handlePcEstopClear);
+  httpServer.on("/estop/clear",            HTTP_POST, handlePcEstopClear);
+  httpServer.on("/rth",                    HTTP_GET,  handleApiRth);
+  httpServer.on("/rth",                    HTTP_POST, handleApiRth);
+  httpServer.on("/rth/cancel",             HTTP_GET,  handleApiRthCancel);
+  httpServer.on("/rth/cancel",             HTTP_POST, handleApiRthCancel);
+  httpServer.on("/home/set",               HTTP_GET,  handlePcHomeSet);
+  httpServer.on("/home/set",               HTTP_POST, handlePcHomeSet);
+  httpServer.on("/home/get",               HTTP_GET,  handlePcHomeGet);
+  httpServer.on("/loiter",                 HTTP_GET,  handlePcLoiter);
+  httpServer.on("/loiter",                 HTTP_POST, handlePcLoiter);
+  httpServer.on("/loiter/cancel",          HTTP_GET,  handlePcLoiterCancel);
+  httpServer.on("/loiter/cancel",          HTTP_POST, handlePcLoiterCancel);
+  httpServer.on("/waypoints",              HTTP_GET,  handlePcWaypointsGet);
+  httpServer.on("/waypoints",              HTTP_POST, handlePcWaypointsPost);
+  httpServer.on("/waypoints/clear",        HTTP_GET,  handlePcWaypointsClear);
+  httpServer.on("/waypoints/clear",        HTTP_POST, handlePcWaypointsClear);
+  httpServer.on("/patrol",                 HTTP_GET,  handlePcPatrol);
+  httpServer.on("/patrol",                 HTTP_POST, handlePcPatrol);
+  httpServer.on("/patrol/cancel",          HTTP_GET,  handlePcPatrolCancel);
+  httpServer.on("/patrol/cancel",          HTTP_POST, handlePcPatrolCancel);
+  httpServer.on("/patrol/status",          HTTP_GET,  handlePcPatrolStatus);
+  httpServer.on("/geofence/set",           HTTP_GET,  handlePcFenceSet);
+  httpServer.on("/geofence/set",           HTTP_POST, handlePcFenceSet);
+  httpServer.on("/geofence/status",        HTTP_GET,  handlePcFenceStatus);
+  httpServer.on("/geofence/off",           HTTP_GET,  handlePcFenceOff);
+  httpServer.on("/geofence/off",           HTTP_POST, handlePcFenceOff);
+  httpServer.on("/heading_hold",           HTTP_GET,  handlePcHeadingHold);
+  httpServer.on("/heading_hold",           HTTP_POST, handlePcHeadingHold);
+  httpServer.on("/cruise",                 HTTP_GET,  handlePcCruise);
+  httpServer.on("/cruise",                 HTTP_POST, handlePcCruise);
+  httpServer.on("/orbit",                  HTTP_GET,  handlePcOrbit);
+  httpServer.on("/orbit",                  HTTP_POST, handlePcOrbit);
+  httpServer.on("/trim",                   HTTP_GET,  handlePcTrim);
+  httpServer.on("/trim",                   HTTP_POST, handlePcTrim);
+  httpServer.on("/failsafe",               HTTP_GET,  handleApiFailsafe);
+  httpServer.on("/failsafe",               HTTP_POST, handleApiFailsafe);
+  httpServer.on("/failsafe/ping",          HTTP_GET,  handleApiFailsafePing);
+  httpServer.on("/failsafe/ping",          HTTP_POST, handleApiFailsafePing);
+
   httpServer.onNotFound([]() {
+    if (httpServer.method() == HTTP_OPTIONS) {
+      sendHttpCorsHeaders();
+      httpServer.send(204, "text/plain", "");
+      return;
+    }
     sendHttpJson("{\"ok\":false,\"error\":\"not found\"}", 404);
   });
   httpServer.begin();

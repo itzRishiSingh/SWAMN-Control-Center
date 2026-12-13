@@ -2981,11 +2981,14 @@ if (demoStopBtn) {{
                 try:
                     res = http_get_or_post(motor_base, "/geofence/set", params={"lat": lat, "lon": lon, "radius": radius}, timeout=2.5)
                     if not (isinstance(res, dict) and (res.get("status") == "error" or res.get("ok") is False)):
-                        http_post_json(motor_base, "/failsafe", payload={"geofence_rth": True}, timeout=2.0)
                         ok = True
+                        try:
+                            http_post_json(motor_base, "/failsafe", payload={"geofence_rth": True}, timeout=2.0)
+                        except Exception:
+                            pass
                 except Exception:
                     pass
-            if is_valid_ip_url(gps_base):
+            if is_valid_ip_url(gps_base) and gps_base.rstrip("/") != motor_base.rstrip("/"):
                 try:
                     http_json(gps_base, "/geofence/set", {"lat": lat, "lon": lon, "radius": radius}, timeout=2.0)
                     ok = True
@@ -3016,7 +3019,7 @@ if (demoStopBtn) {{
                     http_post_json(motor_base, "/failsafe", payload={"geofence_rth": False}, timeout=2.0)
                 except Exception:
                     pass
-            if is_valid_ip_url(gps_base):
+            if is_valid_ip_url(gps_base) and gps_base.rstrip("/") != motor_base.rstrip("/"):
                 try:
                     http_get_or_post(gps_base, "/geofence/off", timeout=2.0)
                 except Exception:
@@ -3724,16 +3727,20 @@ if (demoStopBtn) {{
         npc, npl = card("Network Profile  (quick-fill all IPs)")
         npl.addWidget(small_label(
             "HOME = your indoor router (192.168.1.x)\n"
-            "FIELD = SWAMN_AP mast ESP32 (192.168.4.x)  \u2014  use when testing at the pond.", DIM))
+            "FIELD = SWAMN_AP mast ESP32 (192.168.4.x)  \u2014  use when testing at the pond.\n"
+            "2-ESP32 LoRa = Shore Remote ESP32 AP (192.168.4.1)  \u2014  single-IP bridge.", DIM))
         nprow = QHBoxLayout()
         btn_home  = QPushButton(" HOME  (192.168.1.x)");  btn_home.setObjectName("primary")
         btn_home.setIcon(_svg_icon("home", "#FFFFFF", 14)); btn_home.setIconSize(QSize(14, 14))
         btn_field = QPushButton(" FIELD (192.168.4.x)"); btn_field.setObjectName("success")
         btn_field.setIcon(_svg_icon("navigation", "#6EE7B7", 14)); btn_field.setIconSize(QSize(14, 14))
+        btn_lora  = QPushButton(" Use 2-ESP32 LoRa (192.168.4.1)"); btn_lora.setObjectName("success")
+        btn_lora.setIcon(_svg_icon("cpu", "#6EE7B7", 14)); btn_lora.setIconSize(QSize(14, 14))
+        self._btn_lora_preset = btn_lora
         btn_scan  = QPushButton(" Auto-Scan Network"); btn_scan.setObjectName("warn")
         btn_scan.setIcon(_svg_icon("search", "#FCD34D", 14)); btn_scan.setIconSize(QSize(14, 14))
         self._scan_btn = btn_scan   # keep ref so the worker can re-enable it
-        nprow.addWidget(btn_home); nprow.addWidget(btn_field); nprow.addWidget(btn_scan); nprow.addStretch()
+        nprow.addWidget(btn_home); nprow.addWidget(btn_field); nprow.addWidget(btn_lora); nprow.addWidget(btn_scan); nprow.addStretch()
         npl.addLayout(nprow)
         lo.addWidget(npc)
 
@@ -3779,8 +3786,15 @@ if (demoStopBtn) {{
             for k, v in defaults.items():
                 if k in self._ip_fields: self._ip_fields[k].setText(v)
             self._log("Profile \u2192 FIELD (192.168.4.x)  — click Save & Apply to confirm.", SUCCESS)
+        def _fill_lora():
+            defaults = {"motor_url": "http://192.168.4.1", "gps_url": "http://192.168.4.1",
+                        "ap_url": "http://192.168.4.1", "net_url": "", "camera_url": ""}
+            for k, v in defaults.items():
+                if k in self._ip_fields: self._ip_fields[k].setText(v)
+            self._log("Profile \u2192 2-ESP32 LoRa (192.168.4.1)  — click Save & Apply to confirm.", SUCCESS)
         btn_home.clicked.connect(_fill_home)
         btn_field.clicked.connect(_fill_field)
+        btn_lora.clicked.connect(_fill_lora)
         btn_scan.clicked.connect(self._auto_scan_network)
 
         # Camera
@@ -4251,9 +4265,9 @@ if (demoStopBtn) {{
                     url  = motor_url.rstrip("/") + f"/loiter?radius={radius}"
                     resp = _req.get(url, timeout=10)   # 10s to allow 5×0.6s sampling
                     d    = resp.json()
-                    if d.get("status") == "ok":
-                        lat     = d.get("anchor_lat", 0)
-                        lon     = d.get("anchor_lon", 0)
+                    if d.get("status") == "ok" or d.get("ok") is True:
+                        lat     = d.get("anchor_lat", d.get("lat", 0))
+                        lon     = d.get("anchor_lon", d.get("lon", 0))
                         samples = d.get("samples", "?")
                         def _ok_ui():
                             self._loiter_coord_lbl.setText(
@@ -4950,6 +4964,10 @@ if (demoStopBtn) {{
             "tile_server":                   "remote_url",
         }
 
+        MULTI_DEVICE_MAP = {
+            "SWAMN_Remote_ESP32": ("motor_url", "gps_url", "ap_url"),
+        }
+
         def _is_port_open(ip: str, port: int) -> bool:
             try:
                 with socket.create_connection((ip, port), timeout=0.25):
@@ -4957,9 +4975,8 @@ if (demoStopBtn) {{
             except Exception:
                 return False
 
-        def _check_one(n):
+        def _check_one_ip(ip: str):
             """Probe ESP (port 80) and RPi (ports 5001-5005) on one IP; returns list of (device, url)."""
-            ip = f"{subnet}.{n}"
             hits = []
             for port in (80, 5001, 5002, 5003, 5004, 5005):
                 if not _is_port_open(ip, port):
@@ -4969,7 +4986,7 @@ if (demoStopBtn) {{
                     try:
                         data = http_json(base, path, timeout=timeout)
                         dev  = str(data.get("device", "")).strip()
-                        if dev in DEVICE_MAP:
+                        if dev in MULTI_DEVICE_MAP or dev in DEVICE_MAP:
                             hits.append((dev, base))
                             break
                     except Exception:
@@ -4979,16 +4996,25 @@ if (demoStopBtn) {{
         def _scan_worker():
             found = 0
             with concurrent.futures.ThreadPoolExecutor(max_workers=50) as exe:
-                # Scan .1-.50 (PC/laptop range) AND .100-.110 (RPi/ESP static IP range)
+                # Scan .1-.50 (PC/laptop range) AND .100-.110 (RPi/ESP static IP range),
+                # plus 192.168.4.1 (SWAMN_Remote_ESP32 Shore AP) even if on another subnet.
                 scan_range = list(range(1, 51)) + list(range(100, 111))
-                futures = {exe.submit(_check_one, i): i for i in scan_range}
+                ips = [f"{subnet}.{i}" for i in scan_range]
+                if "192.168.4.1" not in ips:
+                    ips.insert(0, "192.168.4.1")
+                futures = {exe.submit(_check_one_ip, ip): ip for ip in ips}
                 done, _ = concurrent.futures.wait(futures, timeout=45)
                 for fut in done:
                     try:
                         for dev, url in fut.result() or ():
-                            key = DEVICE_MAP[dev]
-                            self.signals.scan_found.emit(key, url, dev)
-                            found += 1
+                            if dev in MULTI_DEVICE_MAP:
+                                for key in MULTI_DEVICE_MAP[dev]:
+                                    self.signals.scan_found.emit(key, url, dev)
+                                    found += 1
+                            else:
+                                key = DEVICE_MAP[dev]
+                                self.signals.scan_found.emit(key, url, dev)
+                                found += 1
                     except Exception:
                         pass
             self.signals.scan_done.emit(found)

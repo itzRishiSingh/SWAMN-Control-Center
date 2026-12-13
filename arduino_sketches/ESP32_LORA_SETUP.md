@@ -68,6 +68,7 @@ Both sketches share `SWAMN_ACTIVE_LINK` inside `SWAMN_Config.h`:
 3. Open `arduino_sketches/SWAMN_Boat_ESP32/SWAMN_Boat_ESP32.ino` and click **Upload** to the Boat ESP32.
 4. Open `arduino_sketches/SWAMN_Remote_ESP32/SWAMN_Remote_ESP32.ino` and click **Upload** to the Remote ESP32.
 5. On your phone, connect Wi-Fi to **`SWAMN_NET`** (password: **`swamn1234`**) and open **`http://192.168.4.1`**.
+6. **PC Control Center (`pc_controller/swamn_control_center.py` or `swamn_webserver.py`):** Connect your PC's Wi-Fi to **`SWAMN_NET`** (password: **`swamn1234`**) and point both the Motor Controller URL and GPS/Compass URL to **`http://192.168.4.1`** (auto-scan or manual entry). All PC Control Center HTTP routes (`/ping`, `/status`, `/gps`, `/gps/smooth`, `/compass`, `/drive`, `/stop`, `/estop`, `/rth`, `/home/*`, `/loiter`, `/waypoints`, `/patrol`, `/geofence/*`, `/heading_hold`, `/cruise`, `/orbit`, `/trim`) are bridged transparently to `SWAMN_Boat_ESP32` over LoRa or ESP-NOW.
 
 ---
 
