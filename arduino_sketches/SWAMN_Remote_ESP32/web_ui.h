@@ -19,8 +19,8 @@ static const char SWAMN_INDEX_HTML[] PROGMEM = R"SWAMN_HTML(<!DOCTYPE html>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#030A16">
 <title>SWAMN Ground Station</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'" onerror="this.onerror=null;">
-<script async src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" onload="window.onLeafletReady&&onLeafletReady()" onerror="window.LEAFLET_FAILED=true;"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';">
+<script async src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" onload="window.onLeafletReady&&onLeafletReady()" onerror="this.onerror=null;var s=document.createElement('script');s.async=true;s.src='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js';s.onload=function(){window.onLeafletReady&&onLeafletReady();};s.onerror=function(){window.LEAFLET_FAILED=true;};document.head.appendChild(s);"></script>
 <style>
 :root{
   --bg:#030A16;--bg2:#061224;--card:rgba(9,23,46,.90);--card-s:#0A182E;
@@ -68,11 +68,12 @@ header{background:rgba(5,14,30,.96);border-bottom:1px solid var(--border);paddin
 .mbox{background:#040D1C;border:1px solid var(--border);border-radius:5px;padding:3px 6px;display:flex;justify-content:space-between;font-size:10px;color:var(--dim);}
 .mval{color:var(--aqua);font-weight:800;font-family:monospace;}
 
-.vp-panel{position:relative;background:#030A16;border:1px solid var(--border);border-radius:9px;overflow:hidden;min-height:0;display:flex;flex-direction:column;}
-.vp-stage{position:relative;flex:1;min-height:0;}
-.vp-box{position:absolute;inset:0;}
-#radar-canvas,#leaflet-map{width:100%;height:100%;display:block;}
-#radar-canvas{display:none;background:radial-gradient(circle,#091D3A 0%,#030A16 88%);touch-action:none;}
+.vp-panel{position:relative;background:#030A16;border:1px solid var(--border);border-radius:9px;overflow:hidden;min-height:180px;display:flex;flex-direction:column;}
+.vp-stage{position:relative;flex:1;min-height:180px;}
+.vp-box{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;}
+#radar-canvas,#leaflet-map{width:100%;height:100%;}
+#radar-canvas{display:block;background:radial-gradient(circle,#091D3A 0%,#030A16 88%);touch-action:none;}
+#leaflet-map{display:none;background:#030A16;}
 .hud-ov{position:absolute;top:6px;left:6px;display:flex;flex-wrap:wrap;gap:4px;z-index:500;pointer-events:none;max-width:calc(100% - 52px);}
 .htag{background:rgba(4,12,26,.86);border:1px solid rgba(20,200,247,.30);border-radius:5px;padding:3px 6px;display:flex;flex-direction:column;min-width:50px;backdrop-filter:blur(4px);}
 .hlbl{font-size:7px;font-weight:800;color:var(--dim);letter-spacing:.5px;}
@@ -184,7 +185,7 @@ input[type=range]{accent-color:var(--aqua);}
       </g>
       <circle cx="62.5" cy="17" r="2.6" fill="#14C8F7"/>
     </svg>
-    <span class="badge" id="link-badge">LORA</span>
+    <span class="badge" id="link-badge" style="cursor:pointer;" title="Tap to switch LoRa / ESP-NOW" onclick="setView('nav')">ESP-NOW</span>
     <button id="btn-fs" class="btn-xs" onclick="toggleFs()">FULL</button>
   </div>
   <div class="sw-grp">
@@ -249,7 +250,7 @@ input[type=range]{accent-color:var(--aqua);}
         <button class="fab" id="fab-wp" title="Tap Map/Radar to Add Waypoint" onclick="toggleWpTap()">&#128204;</button>
         <button class="fab" title="Zoom In" onclick="zoomMap(1.4)">+</button>
         <button class="fab" title="Zoom Out" onclick="zoomMap(0.7)">-</button>
-        <button class="fab" id="fab-layer" title="Map / Offline Radar" onclick="toggleLayer()">S</button>
+        <button class="fab" id="fab-layer" title="Map / Offline Radar" onclick="toggleLayer()">R</button>
       </div>
       <div id="wp-inspect" class="wp-inspect">
         <div class="nrow" style="justify-content:space-between;">
@@ -439,6 +440,35 @@ input[type=range]{accent-color:var(--aqua);}
           </div>
           <div class="nstat">Point nose North (0&deg;) or enter bearing above, then tap Set Boat Front.</div>
         </div>
+
+        <div class="ncard">
+          <h4>Radio Link (LoRa &harr; ESP-NOW)</h4>
+          <div class="nstat">Active Link: <b id="link-cur-lbl" style="color:var(--aqua);">ESP-NOW</b></div>
+          <div class="nrow">
+            <button class="nb p" id="b-lnk-lora" onclick="switchRadioLink('lora', false)">Switch Both &rarr; LoRa</button>
+            <button class="nb ok" id="b-lnk-esp" onclick="switchRadioLink('espnow', false)">Switch Both &rarr; ESP-NOW</button>
+          </div>
+          <div class="nrow">
+            <button class="nb" onclick="switchRadioLink('lora', true)">Remote Only &rarr; LoRa</button>
+            <button class="nb" onclick="switchRadioLink('espnow', true)">Remote Only &rarr; ESP-NOW</button>
+          </div>
+          <div class="nstat">Switch Both commands Boat first, then Remote. Use Remote Only if Boat &amp; Remote are out of sync.</div>
+        </div>
+
+        <div class="ncard">
+          <h4>Wi-Fi Router / Hotspot (for Google Maps)</h4>
+          <div class="nstat">Status: <b id="sta-stat" style="color:var(--dim);">Disconnected</b></div>
+          <div class="nstat" id="sta-link-row" style="display:none;">Open: <a id="sta-ip-lnk" href="#" style="color:var(--aqua);font-weight:800;">--</a> &bull; <a href="http://swamn.local" style="color:var(--aqua);font-weight:800;">swamn.local</a></div>
+          <div class="nrow">
+            <input class="ninp" id="in-sta-ssid" type="text" placeholder="Wi-Fi SSID" style="flex:1;min-width:90px;">
+            <input class="ninp" id="in-sta-pass" type="password" placeholder="Password" style="flex:1;min-width:90px;">
+          </div>
+          <div class="nrow">
+            <button class="nb p" onclick="wifiConnect()">Connect &amp; Save</button>
+            <button class="nb bad" onclick="wifiDisconnect()">Disconnect</button>
+          </div>
+          <div class="nstat">Connects ESP32 to your router/phone hotspot so you can open the dashboard with internet for Google Maps.</div>
+        </div>
       </div>
     </div>
     <div id="toast" class="toast"></div>
@@ -470,7 +500,7 @@ input[type=range]{accent-color:var(--aqua);}
 
 <script>
 let maxSpeed = 40, driveInt = null, curL = 0, curR = 0, activeDir = null;
-let curView = 'map', curLayer = 'satellite', wpTapMode = false, calSpinning = false;
+let curView = 'map', curLayer = 'radar', wpTapMode = false, calSpinning = false;
 let trail = [], totalDistM = 0, startPt = null, homePt = null, vessel = null, phonePt = null;
 let missionWps = [], inspIdx = -1, missionRth = true, missionLoop = false;
 let ws = null, wsOk = false, lastTxMs = 0, lastSentL = null, lastSentR = null;
@@ -480,8 +510,8 @@ let curTrim = 0, fsBannerAckReason = '', orbitPt = null, orbitRadM = 8, userChos
 const MAX_WPS = 32, PRESET_KEY = 'swamn_esp_presets_v1';
 const canvas = document.getElementById('radar-canvas'), ctx = canvas.getContext('2d');
 let rZoom = 2.5, panX = 0, panY = 0;
-let lMap = null, lLine = null, lRoute = null, lRetLine = null, lBoat = null, lHome = null, lWps = null, lFence = null, lOrbit = null;
-let esriSat = null, gSat = null, osmLyr = null;
+let lMap = null, lLine = null, lRoute = null, lRetLine = null, lHdgRay = null, lBoat = null, lHome = null, lWps = null, lFence = null, lOrbit = null;
+let gHyb = null, gSat = null, gMap = null, osmLyr = null, tileLoadedOk = false, tileErrCount = 0, userManuallyChoseMap = false, leafletLoading = false;
 
 function vib(ms=20){ if(navigator.vibrate) navigator.vibrate(ms); }
 let toastTmr = null;
@@ -568,9 +598,9 @@ joyBase.addEventListener('pointerdown', (e)=>{
   vib(); moveJoy(e, true);
   clearInterval(driveInt);
   driveInt = setInterval(()=>{
-    if(jAct) sendDrive(curL, curR);
+    if(jAct) sendDrive(curL, curR, true);
     else clearInterval(driveInt);
-  }, 220);
+  }, 150);
 });
 joyBase.addEventListener('pointermove', (e)=>{
   if(!jAct) return;
@@ -588,7 +618,8 @@ const endJoy = (e)=>{
 joyBase.addEventListener('pointerup', endJoy);
 joyBase.addEventListener('pointercancel', endJoy);
 joyBase.addEventListener('lostpointercapture', ()=>{ if(jAct){ resetJoyVisual(); stopMotorsOnly(); } });
-joyBase.addEventListener('contextmenu', (e)=>{ e.preventDefault(); forceReleaseControls(); });
+joyBase.addEventListener('contextmenu', (e)=>{ e.preventDefault(); });
+joyBase.addEventListener('selectstart', (e)=>{ e.preventDefault(); });
 joyBase.addEventListener('touchend', (e)=>{ if(jAct && (!e.touches || e.touches.length===0)){ resetJoyVisual(); stopMotorsOnly(); } }, {passive:true});
 joyBase.addEventListener('touchcancel', ()=>{ if(jAct){ resetJoyVisual(); stopMotorsOnly(); } }, {passive:true});
 
@@ -630,7 +661,7 @@ function bindDpad(id, fn){
     try{ el.setPointerCapture(e.pointerId); }catch(_){}
     const [l,r] = fn(); sendDrive(l,r,true);
     clearInterval(driveInt);
-    driveInt = setInterval(()=>{ if(activeDir===id){ const [l2,r2]=fn(); sendDrive(l2,r2); } else clearInterval(driveInt); }, 220);
+    driveInt = setInterval(()=>{ if(activeDir===id){ const [l2,r2]=fn(); sendDrive(l2,r2,true); } else clearInterval(driveInt); }, 150);
   };
   const stop = (e)=>{
     if(e && e.cancelable) e.preventDefault();
@@ -643,8 +674,10 @@ function bindDpad(id, fn){
   el.addEventListener('pointerup', stop);
   el.addEventListener('pointercancel', stop);
   el.addEventListener('lostpointercapture', ()=>{ el.classList.remove('pressed'); if(activeDir===id){ activeDpadPtr = null; stopMotorsOnly(); } });
-  el.addEventListener('contextmenu', (e)=>{ e.preventDefault(); stop(e); });
+  el.addEventListener('contextmenu', (e)=>{ e.preventDefault(); });
+  el.addEventListener('selectstart', (e)=>{ e.preventDefault(); });
   el.addEventListener('pointerleave', (e)=>{
+    if(e.pointerType === 'touch') return;
     try{ if(el.hasPointerCapture && el.hasPointerCapture(e.pointerId)) return; }catch(_){}
     stop(e);
   });
@@ -843,6 +876,28 @@ function cmdOrbit(target){
   if(pt.lat || pt.lon){ orbitPt = {lat:pt.lat, lon:pt.lon}; orbitRadM = r; }
   sendJson({op:'mode', mode:'orbit', lat:pt.lat, lon:pt.lon, param:r, radius:r, speed:maxSpeed}, `/api/orbit?lat=${pt.lat}&lon=${pt.lon}&radius=${r}&speed=${maxSpeed}`);
   toast(`Orbit ${target==='home'?'Home':'Here'} (R=${r}m)`);
+}
+
+function switchRadioLink(mode, localOnly){
+  vib(25);
+  const label = mode === 'lora' ? 'LoRa' : 'ESP-NOW';
+  toast(localOnly ? `Switching Remote -> ${label}...` : `Switching Boat & Remote -> ${label}...`);
+  fetch(`/api/link?mode=${encodeURIComponent(mode)}&local_only=${localOnly?1:0}`)
+    .then(r=>r.json())
+    .then(d=>{
+      if(!d || !d.ok){
+        toast((d && d.error) ? d.error : 'Link switch failed');
+        return;
+      }
+      if(d.status === 'switched_local'){
+        toast(`Remote switched to ${label}`);
+      } else if(d.status === 'already_active'){
+        toast(`Already on ${label}`);
+      } else {
+        toast(`Commanded Boat -> ${label} (waiting ACK)`);
+      }
+    })
+    .catch(()=>{ toast('Link switch request failed'); });
 }
 
 function sendMode(mode){
@@ -1196,12 +1251,33 @@ function toggleSpinCal(){
   calCmd(calSpinning ? 'start' : 'stop', 0);
 }
 function alignBow(){
-  const v = parseFloat(document.getElementById('in-bow').value || '0');
+  const raw = parseFloat(document.getElementById('in-bow').value);
+  const v = Number.isFinite(raw) ? raw : 0;
+  const st = document.getElementById('cal-stat');
+  if(st) st.innerText = `Aligning boat front to ${v.toFixed(1)} deg...`;
   calCmd('align', v);
 }
 function calCmd(cmd, val){
   vib(20);
-  sendJson({op:'cal', cmd, val}, `/api/compass/calibrate?cmd=${cmd}&target=${val}&val=${val}`);
+  const url = `/api/compass/calibrate?cmd=${encodeURIComponent(cmd)}&target=${encodeURIComponent(val)}&val=${encodeURIComponent(val)}`;
+  fetch(url).then(r => r.json()).then(d => {
+    const st = document.getElementById('cal-stat');
+    if(!st || !d) return;
+    if(d.status === 'error' || d.ok === false){
+      st.innerText = `Cal error (${cmd}): ${d.message || 'failed'}`;
+    } else if(cmd === 'align'){
+      st.innerText = `Front aligned -> ${Number(d.new_heading_deg||0).toFixed(1)} deg | BowOff: ${d.heading_offset} deg | Inv: ${d.invert}`;
+    } else if(cmd === 'invert'){
+      st.innerText = `CW/CCW flipped (Inv: ${d.invert}) | Hdg: ${Number(d.new_heading_deg||0).toFixed(1)} deg`;
+    } else if(cmd === 'reset'){
+      st.innerText = `Cal reset (Inv: ${d.invert}) | BowOff: ${d.heading_offset} deg`;
+    } else if(d.heading_deg != null){
+      const c = d.calibration || {};
+      st.innerText = `Hdg: ${Number(d.heading_deg).toFixed(1)} deg | BowOff: ${d.heading_offset} deg | Inv: ${d.invert} | Off:(${c.offset_x||0},${c.offset_y||0}) Smp:${d.samples||0}`;
+    }
+  }).catch(() => {
+    sendJson({op:'cal', cmd, val}, url);
+  });
 }
 
 // ── Geometry & Telemetry Handler ─────────────────────────────────────
@@ -1254,10 +1330,59 @@ setInterval(()=>{
   }
 }, 1000);
 
+function wifiConnect(){
+  const ssid = (document.getElementById('in-sta-ssid').value || '').trim();
+  const pass = document.getElementById('in-sta-pass').value || '';
+  if(!ssid){ toast('Enter Wi-Fi SSID'); return; }
+  toast(`Connecting to ${ssid}...`);
+  fetch(`/api/wifi?ssid=${encodeURIComponent(ssid)}&pass=${encodeURIComponent(pass)}`)
+    .then(r=>r.json()).then(d=>{
+      if(d && d.ok) toast('Wi-Fi saved, connecting...');
+      else toast((d && d.error) ? d.error : 'Wi-Fi save failed');
+    }).catch(()=>toast('Wi-Fi request failed'));
+}
+function wifiDisconnect(){
+  toast('Disconnecting Wi-Fi STA...');
+  fetch('/api/wifi?clear=1').then(r=>r.json()).then(()=>{
+    const st = document.getElementById('sta-stat');
+    const lr = document.getElementById('sta-link-row');
+    if(st){ st.innerText='Disconnected'; st.style.color='var(--dim)'; }
+    if(lr) lr.style.display='none';
+  }).catch(()=>{});
+}
 function handleTelemetry(g){
   lastTlm = g;
+  const staStat = document.getElementById('sta-stat');
+  const staRow  = document.getElementById('sta-link-row');
+  const staLnk  = document.getElementById('sta-ip-lnk');
+  const ssidIn  = document.getElementById('in-sta-ssid');
+  if(ssidIn && !ssidIn.value && g.sta_ssid && document.activeElement !== ssidIn) ssidIn.value = g.sta_ssid;
+  if(staStat){
+    if(g.sta_connected && g.sta_ip){
+      staStat.innerText = `Connected (${g.sta_ssid || 'Wi-Fi'})`;
+      staStat.style.color = '#34E8B6';
+      if(staLnk){ staLnk.innerText = 'http://' + g.sta_ip; staLnk.href = 'http://' + g.sta_ip; }
+      if(staRow) staRow.style.display = 'block';
+    } else if(g.sta_ssid){
+      staStat.innerText = `Connecting to ${g.sta_ssid}...`;
+      staStat.style.color = '#FBBF24';
+      if(staRow) staRow.style.display = 'none';
+    } else {
+      staStat.innerText = 'Disconnected';
+      staStat.style.color = 'var(--dim)';
+      if(staRow) staRow.style.display = 'none';
+    }
+  }
   const badge = document.getElementById('link-badge');
-  if(g.link) badge.innerText = g.link;
+  if(g.link){
+    badge.innerText = g.link;
+    const lbl = document.getElementById('link-cur-lbl');
+    if(lbl) lbl.innerText = g.link;
+    const bL = document.getElementById('b-lnk-lora');
+    const bE = document.getElementById('b-lnk-esp');
+    if(bL) bL.classList.toggle('p', g.link === 'LORA');
+    if(bE) bE.classList.toggle('ok', g.link === 'ESP-NOW');
+  }
 
   const lOk = !!g.link_ok;
   document.getElementById('ind-link').className = 'pill ' + (lOk?'on':'bad');
@@ -1406,13 +1531,18 @@ function getMapRef(){
   return vessel || homePt || startPt || phonePt || (missionWps.length ? missionWps[0] : null);
 }
 function resizeRadar(){
-  const r = canvas.parentElement.getBoundingClientRect();
+  const p = canvas.parentElement;
+  if(!p) return;
+  const r = p.getBoundingClientRect();
   if(r.width<10||r.height<10) return;
   const dpr = window.devicePixelRatio||1;
   canvas.width = r.width*dpr; canvas.height = r.height*dpr;
   ctx.setTransform(dpr,0,0,dpr,0,0); renderRadar();
 }
 window.addEventListener('resize', resizeRadar);
+if(typeof ResizeObserver!=='undefined' && canvas.parentElement){
+  new ResizeObserver(()=>{ if(curLayer==='radar') resizeRadar(); }).observe(canvas.parentElement);
+}
 
 function ll2px(la,lo,cla,clo,w,h){
   const cosLat = Math.max(0.01, Math.cos(cla*Math.PI/180));
@@ -1523,11 +1653,23 @@ function renderRadar(){
     const vp=ll2px(vessel.lat,vessel.lon,cla,clo,w,h);
     const rad=(vessel.heading||0)*Math.PI/180;
     ctx.save(); ctx.translate(vp.x,vp.y); ctx.rotate(rad);
-    ctx.strokeStyle='rgba(44,224,255,.45)'; ctx.lineWidth=1.2; ctx.setLineDash([3,3]);
-    ctx.beginPath(); ctx.moveTo(0,-13); ctx.lineTo(0,-42); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle='#007AD9'; ctx.strokeStyle='#2CE0FF'; ctx.lineWidth=2;
-    ctx.beginPath(); ctx.moveTo(0,-14); ctx.lineTo(8,9); ctx.lineTo(0,4); ctx.lineTo(-8,9); ctx.closePath();
-    ctx.fill(); ctx.stroke(); ctx.restore();
+    // Forward heading sightline + arrow
+    ctx.strokeStyle='rgba(44,224,255,.75)'; ctx.lineWidth=1.6; ctx.setLineDash([4,4]);
+    ctx.beginPath(); ctx.moveTo(0,-14); ctx.lineTo(0,-54); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle='#2CE0FF';
+    ctx.beginPath(); ctx.moveTo(0,-24); ctx.lineTo(4,-17); ctx.lineTo(-4,-17); ctx.closePath(); ctx.fill();
+    // Top-down tapered boat hull with flat stern
+    ctx.fillStyle='#005BB5'; ctx.strokeStyle='#2CE0FF'; ctx.lineWidth=2;
+    ctx.beginPath();
+    ctx.moveTo(0,-15); ctx.lineTo(8,-4); ctx.lineTo(7,12); ctx.lineTo(-7,12); ctx.lineTo(-8,-4);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // Bright bow nose & center deck line
+    ctx.fillStyle='#FFFFFF';
+    ctx.beginPath(); ctx.moveTo(0,-15); ctx.lineTo(4,-7); ctx.lineTo(-4,-7); ctx.closePath(); ctx.fill();
+    // Port (red) / Starboard (green) stern accents
+    ctx.fillStyle='#EF4444'; ctx.fillRect(-6,9,4,3);
+    ctx.fillStyle='#10D9A0'; ctx.fillRect(2,9,4,3);
+    ctx.restore();
   }
 }
 
@@ -1623,51 +1765,111 @@ function clearTrail(){
   toast('Trail Cleared');
 }
 
+function switchToRadar(msg){
+  curLayer='radar';
+  const fb=document.getElementById('fab-layer');
+  const mEl=document.getElementById('leaflet-map');
+  const rEl=document.getElementById('radar-canvas');
+  if(fb) fb.innerText='R';
+  if(mEl) mEl.style.display='none';
+  if(rEl) rEl.style.display='block';
+  resizeRadar();
+  if(msg) toast(msg);
+}
+
+function retryLoadLeaflet(cb){
+  if(typeof L!=='undefined'){ if(cb) cb(); return; }
+  if(leafletLoading) return;
+  leafletLoading = true;
+  let done = false;
+  const finish = (ok)=>{
+    if(done) return;
+    done = true;
+    leafletLoading = false;
+    if(ok && typeof L!=='undefined'){ if(cb) cb(); }
+    else switchToRadar('No internet \u2014 Vector Radar active');
+  };
+  const css = document.createElement('link');
+  css.rel = 'stylesheet';
+  css.href = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';
+  document.head.appendChild(css);
+  const loadJs = (url, fallbackUrl)=>{
+    const s = document.createElement('script');
+    s.async = true;
+    s.src = url;
+    s.onload = ()=>finish(true);
+    s.onerror = ()=>{ if(fallbackUrl) loadJs(fallbackUrl, null); else finish(false); };
+    document.head.appendChild(s);
+  };
+  loadJs('https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js', 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js');
+  setTimeout(()=>{ if(!done && typeof L==='undefined') finish(false); }, 5000);
+}
+
 function toggleLayer(){
   vib(15);
   const rEl=document.getElementById('radar-canvas'), mEl=document.getElementById('leaflet-map'), fb=document.getElementById('fab-layer');
   if(typeof L==='undefined'){
-    curLayer='radar'; fb.innerText='R'; mEl.style.display='none'; rEl.style.display='block'; resizeRadar();
-    toast('Offline Mode: Vector Radar Active');
+    toast('Loading Google Maps...');
+    retryLoadLeaflet(()=>{ userManuallyChoseMap=true; userChoseRadar=false; toggleLayer(); });
     return;
   }
-  if(curLayer==='satellite'){ curLayer='google'; fb.innerText='G'; if(lMap){ lMap.removeLayer(esriSat); lMap.addLayer(gSat); }}
-  else if(curLayer==='google'){ curLayer='osm'; fb.innerText='M'; if(lMap){ lMap.removeLayer(gSat); lMap.addLayer(osmLyr); }}
-  else if(curLayer==='osm'){ userChoseRadar=true; curLayer='radar'; fb.innerText='R'; mEl.style.display='none'; rEl.style.display='block'; resizeRadar(); }
-  else {
-    userChoseRadar=false; curLayer='satellite'; fb.innerText='S'; rEl.style.display='none'; mEl.style.display='block';
-    if(lMap){ lMap.removeLayer(osmLyr); lMap.addLayer(esriSat); lMap.invalidateSize(); } else initLeaflet();
-  }
+  if(!lMap) initLeaflet();
+  const setLyr = (name, lbl, addLyr) => {
+    userManuallyChoseMap=true; userChoseRadar=false; curLayer=name; fb.innerText=lbl;
+    tileErrCount=0; tileLoadedOk=false;
+    rEl.style.display='none'; mEl.style.display='block';
+    if(lMap){
+      [gHyb,gSat,gMap,osmLyr].forEach(ly=>{ if(ly && lMap.hasLayer(ly)) lMap.removeLayer(ly); });
+      if(addLyr) lMap.addLayer(addLyr);
+      lMap.invalidateSize();
+      updateLeaflet();
+    }
+  };
+  if(curLayer==='radar') setLyr('ghyb','G',gHyb);
+  else if(curLayer==='ghyb') setLyr('gsat','S',gSat);
+  else if(curLayer==='gsat') setLyr('gmap','M',gMap);
+  else if(curLayer==='gmap') setLyr('osm','O',osmLyr);
+  else { userChoseRadar=true; userManuallyChoseMap=false; switchToRadar(); }
 }
 
 function onLeafletReady(){
   if(typeof L==='undefined' || userChoseRadar || lMap) return;
-  curLayer='satellite';
-  document.getElementById('fab-layer').innerText='S';
+  curLayer='ghyb';
+  tileErrCount=0; tileLoadedOk=false;
+  document.getElementById('fab-layer').innerText='G';
   document.getElementById('radar-canvas').style.display='none';
   document.getElementById('leaflet-map').style.display='block';
   initLeaflet();
-  if(vessel) lMap.setView([vessel.lat, vessel.lon], 18);
-  else if(homePt) lMap.setView([homePt.lat, homePt.lon], 18);
-  updateLeaflet();
+  if(lMap){
+    lMap.invalidateSize();
+    if(vessel) lMap.setView([vessel.lat, vessel.lon], 18);
+    else if(homePt) lMap.setView([homePt.lat, homePt.lon], 18);
+    updateLeaflet();
+  }
 }
 
 function initLeaflet(){
   if(typeof L==='undefined'){
-    curLayer='radar';
-    document.getElementById('fab-layer').innerText='R';
-    document.getElementById('leaflet-map').style.display='none';
-    document.getElementById('radar-canvas').style.display='block';
-    resizeRadar(); return;
+    switchToRadar(); return;
   }
   if(!lMap){
-    esriSat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:20,maxNativeZoom:19});
-    gSat    = L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',{maxZoom:20});
-    osmLyr  = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19});
-    lMap = L.map('leaflet-map',{center:[25.297,83.106],zoom:16,maxZoom:21,zoomControl:false,attributionControl:false,layers:[esriSat]});
+    gHyb   = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',{maxZoom:21});
+    gSat   = L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',{maxZoom:21});
+    gMap   = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',{maxZoom:21});
+    osmLyr = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19});
+    const onTileOk  = ()=>{ tileLoadedOk = true; tileErrCount = 0; };
+    const onTileErr = ()=>{
+      tileErrCount++;
+      if(!tileLoadedOk && curLayer!=='radar' && (!userManuallyChoseMap || tileErrCount >= 6)){
+        switchToRadar();
+      }
+    };
+    [gHyb,gSat,gMap,osmLyr].forEach(ly=>{ ly.on('tileload', onTileOk); ly.on('tileerror', onTileErr); });
+    lMap = L.map('leaflet-map',{center:[25.297,83.106],zoom:16,maxZoom:21,zoomControl:false,attributionControl:false,layers:[gHyb]});
     lLine    = L.polyline([],{color:'#14C8F7',weight:3.5,opacity:.95}).addTo(lMap);
     lRoute   = L.polyline([],{color:'#FBBF24',weight:2.5,opacity:.9}).addTo(lMap);
     lRetLine = L.polyline([],{color:'#34E8B6',weight:2,dashArray:'5,5',opacity:.8}).addTo(lMap);
+    lHdgRay  = L.polyline([],{color:'#2CE0FF',weight:2.2,dashArray:'5,5',opacity:.85}).addTo(lMap);
     lWps     = L.layerGroup().addTo(lMap);
     lMap.on('click',(e)=>{
       if(!wpTapMode){ if(inspIdx>=0) closeWpInspect(); return; }
@@ -1714,7 +1916,12 @@ function updateLeaflet(){
 
   if(vessel){
     const h = vessel.heading||0;
-    const icon = L.divIcon({className:'',html:`<div style="width:26px;height:26px;transform:rotate(${h}deg);display:flex;align-items:center;justify-content:center;font-size:18px;color:#2CE0FF;text-shadow:0 0 8px #007AD9;">&#9650;</div>`,iconSize:[26,26],iconAnchor:[13,13]});
+    const hRad = h * Math.PI / 180;
+    const dLat = (25.0 * Math.cos(hRad)) / 111132.0;
+    const dLon = (25.0 * Math.sin(hRad)) / (111320.0 * Math.max(0.01, Math.cos(vessel.lat * Math.PI / 180)));
+    if(lHdgRay) lHdgRay.setLatLngs([[vessel.lat, vessel.lon], [vessel.lat + dLat, vessel.lon + dLon]]);
+    const boatSvg = `<svg width="38" height="38" viewBox="0 0 38 38" style="transform:rotate(${h}deg);filter:drop-shadow(0 0 6px rgba(44,224,255,.75));"><line x1="19" y1="10" x2="19" y2="2" stroke="#2CE0FF" stroke-width="2.2" stroke-linecap="round"/><polygon points="15,7 19,1 23,7" fill="#FFFFFF"/><path d="M19 8 L27 19 L25 32 L13 32 L11 19 Z" fill="#0066CC" stroke="#2CE0FF" stroke-width="2" stroke-linejoin="round"/><polygon points="19,8 23,16 15,16" fill="#FFFFFF" opacity="0.9"/><rect x="13" y="29" width="4" height="3" rx="1" fill="#EF4444"/><rect x="21" y="29" width="4" height="3" rx="1" fill="#10D9A0"/></svg>`;
+    const icon = L.divIcon({className:'',html:boatSvg,iconSize:[38,38],iconAnchor:[19,19]});
     if(!lBoat) lBoat = L.marker([vessel.lat,vessel.lon],{icon}).addTo(lMap);
     else { lBoat.setLatLng([vessel.lat,vessel.lon]); lBoat.setIcon(icon); }
   }
@@ -1733,7 +1940,10 @@ setInterval(()=>{
 }, 1000);
 
 window.addEventListener('DOMContentLoaded',()=>{
-  initLeaflet(); resizeRadar(); refreshPresetSelect(); connectWs(); renderIdleHud();
+  switchToRadar();
+  if(typeof requestAnimationFrame==='function') requestAnimationFrame(resizeRadar);
+  setTimeout(resizeRadar, 120);
+  refreshPresetSelect(); connectWs(); renderIdleHud();
   fetch('/api/gps').then(r=>r.json()).then(handleTelemetry).catch(()=>{});
 });
 </script>

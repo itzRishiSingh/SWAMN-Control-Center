@@ -11,7 +11,7 @@
 
 // ── Active Radio Link (MUST match SWAMN_Boat_ESP32) ────────────
 #ifndef SWAMN_ACTIVE_LINK
-#define SWAMN_ACTIVE_LINK       SWAMN_LINK_LORA
+#define SWAMN_ACTIVE_LINK       SWAMN_LINK_ESPNOW
 #endif
 
 // ── Shore SoftAP Credentials ───────────────────────────────────
@@ -20,6 +20,10 @@
 #define AP_CHANNEL              1
 #define AP_MAX_CONN             6
 #define AP_TX_POWER_UNIT        80    // 80 * 0.25 = 20 dBm max
+
+// ── Optional Wi-Fi STA (Router/Hotspot for Google Maps) ────────
+#define STA_SSID                ""
+#define STA_PASS                ""
 
 // ── EBYTE E220-900T22D LoRa Module (Serial2) ───────────────────
 #define LORA_RX_PIN             16    // ESP32 RX2 <- E220 TXD
@@ -30,9 +34,9 @@
 #define LORA_UART_BAUD          9600
 
 // E220-900T22D Datasheet Register Config (MUST match SWAMN_Boat_ESP32)
-#define E220_AUTO_CONFIG        0
-#define E220_CHANNEL            16    // 850.125 + 16 = 866.125 MHz
-#define E220_AIR_RATE_BITS      0x02  // 0x02=2.4k (default), 0x03=4.8k, 0x04=9.6k
+#define E220_AUTO_CONFIG        1
+#define E220_CHANNEL            18    // 850.125 + 18 = 868.125 MHz
+#define E220_AIR_RATE_BITS      0x05  // 0x02=2.4k, 0x03=4.8k, 0x04=9.6k, 0x05=19.2k
 #define E220_POWER_BITS         0x00  // 0x00=22dBm, 0x01=17dBm, 0x02=13dBm, 0x03=10dBm
 
 // ── Optional Hardware Emergency-Stop Button (to GND) ───────────
@@ -40,11 +44,11 @@
 #define STATUS_LED_PIN          2
 
 // ── Radio Scheduling & Retry Constants ─────────────────────────
-#define DRIVE_MIN_INTERVAL_MS   ((SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? 150UL : 45UL)
+#define DRIVE_MIN_INTERVAL_MS   ((SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? 60UL : 45UL)
 #define HEARTBEAT_INTERVAL_MS   650UL
-#define RELIABLE_RETRY_MS       ((SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? 650UL : 160UL)
+#define RELIABLE_RETRY_MS       ((SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? 500UL : 160UL)
 #define RELIABLE_MAX_RETRIES    3
-#define LINK_TIMEOUT_MS         3500UL
+#define LINK_TIMEOUT_MS         8000UL
 #define MAX_WAYPOINTS           32
 
 // ── Default Failsafe Cache (synced from Boat via PKT_FAILSAFE_INFO) ─

@@ -17,15 +17,18 @@
 #include "SWAMN_GNSS_Compass.h"
 #include "SWAMN_Actuators_Nav.h"
 
-#if SWAMN_ACTIVE_LINK == SWAMN_LINK_ESPNOW
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
-#endif
+#include <Preferences.h>
 
 SwamnSensors     sensors;
 SwamnBoatControl boat;
 SwamnFrameParser rxParser;
+
+uint8_t activeLink      = SWAMN_ACTIVE_LINK;
+bool    loraRadioReady  = false;
+bool    espNowRadioReady = false;
 
 // Link & sequence tracking
 uint8_t  lastRemoteSess = 0;
@@ -46,7 +49,6 @@ bool     ledState        = false;
 bool       hasLastAck    = false;
 AckPayload lastAckCache  = {0};
 
-#if SWAMN_ACTIVE_LINK == SWAMN_LINK_ESPNOW
 static const uint8_t BROADCAST_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 static portMUX_TYPE  espNowMux = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t       espNowRxRing[8][SWAMN_MAX_FRAME];
@@ -71,38 +73,90 @@ void onEspNowRecv(const uint8_t *mac, const uint8_t *data, int len) {
   }
   portEXIT_CRITICAL_ISR(&espNowMux);
 }
-#endif
 
-// ── Radio Transport Helpers ──────────────────────────────────────────────────
+// ── Radio Transport & NVS Persistence Helpers ────────────────────────────────
+uint8_t loadActiveLink() {
+  Preferences p;
+  if (!p.begin("swamn_radio", true)) return SWAMN_ACTIVE_LINK;
+  uint8_t v = p.getUChar("link", SWAMN_ACTIVE_LINK);
+  p.end();
+  return (v == SWAMN_LINK_LORA || v == SWAMN_LINK_ESPNOW) ? v : SWAMN_ACTIVE_LINK;
+}
+
+void saveActiveLink(uint8_t link) {
+  Preferences p;
+  if (!p.begin("swamn_radio", false)) return;
+  p.putUChar("link", link);
+  p.end();
+}
+
 void initRadio() {
-#if SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA
-  swamnInitE220Module(LORA_RX_PIN, LORA_TX_PIN, LORA_AUX_PIN, LORA_M0_PIN, LORA_M1_PIN,
-                      LORA_UART_BAUD, E220_AUTO_CONFIG != 0, E220_CHANNEL,
-                      E220_AIR_RATE_BITS, E220_POWER_BITS);
-#else
-  WiFi.mode(WIFI_STA);
-  WiFi.disconnect();
-  esp_wifi_set_channel(ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
-  if (esp_now_init() == ESP_OK) {
-    esp_now_peer_info_t peer = {};
-    memcpy(peer.peer_addr, BROADCAST_MAC, 6);
-    peer.channel = ESPNOW_CHANNEL;
-    peer.encrypt = false;
-    esp_now_add_peer(&peer);
-    esp_now_register_recv_cb(onEspNowRecv);
-    Serial.printf("[RADIO] ESP-NOW bench link ready (Channel %d).\n", ESPNOW_CHANNEL);
+  if (activeLink == SWAMN_LINK_LORA) {
+    swamnTestE220Module(LORA_RX_PIN, LORA_TX_PIN, LORA_AUX_PIN, LORA_M0_PIN, LORA_M1_PIN, LORA_UART_BAUD);
+    swamnInitE220Module(LORA_RX_PIN, LORA_TX_PIN, LORA_AUX_PIN, LORA_M0_PIN, LORA_M1_PIN,
+                        LORA_UART_BAUD, E220_AUTO_CONFIG != 0, E220_CHANNEL,
+                        E220_AIR_RATE_BITS, E220_POWER_BITS);
+    loraRadioReady = true;
   } else {
-    Serial.println("[RADIO] ERROR: esp_now_init() failed!");
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect();
+    esp_wifi_set_channel(ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
+    if (esp_now_init() == ESP_OK) {
+      esp_now_peer_info_t peer = {};
+      memcpy(peer.peer_addr, BROADCAST_MAC, 6);
+      peer.channel = ESPNOW_CHANNEL;
+      peer.encrypt = false;
+      esp_now_add_peer(&peer);
+      esp_now_register_recv_cb(onEspNowRecv);
+      espNowRadioReady = true;
+      Serial.printf("[RADIO] ESP-NOW link ready (Channel %d).\n", ESPNOW_CHANNEL);
+    } else {
+      Serial.println("[RADIO] ERROR: esp_now_init() failed!");
+    }
   }
-#endif
+}
+
+void switchRadioLink(uint8_t newLink, bool persist) {
+  if (newLink != SWAMN_LINK_LORA && newLink != SWAMN_LINK_ESPNOW) return;
+  if (newLink == activeLink && (loraRadioReady || espNowRadioReady)) {
+    if (persist) saveActiveLink(newLink);
+    return;
+  }
+
+  if (espNowRadioReady) {
+    esp_now_unregister_recv_cb();
+    esp_now_deinit();
+    WiFi.mode(WIFI_OFF);
+    espNowRadioReady = false;
+  }
+  if (loraRadioReady) {
+    Serial2.flush();
+    Serial2.end();
+    loraRadioReady = false;
+    swamnLoraAuxSeenHigh = false;
+  }
+
+  activeLink = newLink;
+  rxParser.reset();
+  portENTER_CRITICAL(&espNowMux);
+  espNowHead = 0;
+  espNowTail = 0;
+  portEXIT_CRITICAL(&espNowMux);
+  hasRemoteSeq = false;
+  hasLastAck   = false;
+  if (persist) saveActiveLink(newLink);
+
+  Serial.printf("[RADIO] Switching active link -> %s\n",
+                (activeLink == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW");
+  initRadio();
+  lastRxAnyMs = millis();
 }
 
 bool radioSendRaw(const uint8_t *buf, size_t len) {
-#if SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA
-  return swamnLoraSendRaw(LORA_AUX_PIN, buf, len);
-#else
+  if (activeLink == SWAMN_LINK_LORA) {
+    return swamnLoraSendRaw(LORA_AUX_PIN, buf, len);
+  }
   return esp_now_send(BROADCAST_MAC, buf, len) == ESP_OK;
-#endif
 }
 
 void sendPacket(uint8_t type, const void *payload, uint8_t len) {
@@ -451,34 +505,57 @@ void handleParsedPacket() {
       sendAck(rxParser.pktSeq, PKT_FAILSAFE_CFG, 0, cfg.idle_rth_s);
       break;
     }
+
+    case PKT_LINK_CFG: {
+      if (rxParser.pktLen < sizeof(LinkConfigPayload)) break;
+      LinkConfigPayload cfg;
+      memcpy(&cfg, rxParser.pktPayload, sizeof(cfg));
+      boat.markUserCmd(false);
+      if (cfg.link != SWAMN_LINK_LORA && cfg.link != SWAMN_LINK_ESPNOW) {
+        sendAck(rxParser.pktSeq, PKT_LINK_CFG, 1, cfg.link);
+        break;
+      }
+      sendAck(rxParser.pktSeq, PKT_LINK_CFG, 0, cfg.link);
+      if (cfg.link != activeLink) {
+        if (activeLink == SWAMN_LINK_LORA) {
+          Serial2.flush();
+          swamnWaitLoraAuxHigh(LORA_AUX_PIN, 150);
+          delay(30);
+        } else {
+          delay(60);
+        }
+        switchRadioLink(cfg.link, true);
+      }
+      break;
+    }
   }
 }
 
 void pollRadioRx() {
-#if SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA
-  while (Serial2.available() > 0) {
-    if (rxParser.feed((uint8_t)Serial2.read())) {
-      handleParsedPacket();
-    }
-  }
-#else
-  while (espNowTail != espNowHead) {
-    uint8_t buf[SWAMN_MAX_FRAME];
-    uint8_t len = 0;
-    portENTER_CRITICAL(&espNowMux);
-    if (espNowTail != espNowHead) {
-      len = espNowRxLen[espNowTail];
-      memcpy(buf, espNowRxRing[espNowTail], len);
-      espNowTail = (espNowTail + 1) & 0x07;
-    }
-    portEXIT_CRITICAL(&espNowMux);
-    for (uint8_t i = 0; i < len; i++) {
-      if (rxParser.feed(buf[i])) {
+  if (activeLink == SWAMN_LINK_LORA) {
+    while (Serial2.available() > 0) {
+      if (rxParser.feed((uint8_t)Serial2.read())) {
         handleParsedPacket();
       }
     }
+  } else {
+    while (espNowTail != espNowHead) {
+      uint8_t buf[SWAMN_MAX_FRAME];
+      uint8_t len = 0;
+      portENTER_CRITICAL(&espNowMux);
+      if (espNowTail != espNowHead) {
+        len = espNowRxLen[espNowTail];
+        memcpy(buf, espNowRxRing[espNowTail], len);
+        espNowTail = (espNowTail + 1) & 0x07;
+      }
+      portEXIT_CRITICAL(&espNowMux);
+      for (uint8_t i = 0; i < len; i++) {
+        if (rxParser.feed(buf[i])) {
+          handleParsedPacket();
+        }
+      }
+    }
   }
-#endif
 }
 
 // ── USB Serial Diagnostic & Compass Bench Commands ───────────────────────────
@@ -493,9 +570,10 @@ void pollUsbSerialCli() {
 
   if (upper == "STATUS") {
     boat.markUserCmd(false);
-    Serial.printf("[STAT] Fix=%d Sats=%u HDOP=%.2f Lat=%.7f Lon=%.7f Spd=%.1f | "
+    Serial.printf("[STAT] Link=%s Fix=%d Sats=%u HDOP=%.2f Lat=%.7f Lon=%.7f Spd=%.1f | "
                   "CompassOK=%d MagHdg=%.1f (raw %d,%d) BowOff=%.2f Inv=%d | "
                   "Motors L=%.0f R=%.0f Mode=%u FS=%u IdleS=%u\n",
+                  (activeLink == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW",
                   sensors.isFixValid() ? 1 : 0, sensors.sats, sensors.hdop,
                   sensors.smoothLat, sensors.smoothLon, sensors.speedKmph,
                   sensors.compassOk ? 1 : 0, sensors.magHeadingDeg,
@@ -528,6 +606,15 @@ void pollUsbSerialCli() {
   } else if (upper == "RTH") {
     boat.markUserCmd(true);
     boat.startRth(FS_REASON_NONE);
+  } else if (upper == "LINK LORA") {
+    switchRadioLink(SWAMN_LINK_LORA, true);
+  } else if (upper == "LINK ESPNOW" || upper == "LINK ESP-NOW") {
+    switchRadioLink(SWAMN_LINK_ESPNOW, true);
+  } else if (upper == "LORA TEST") {
+    swamnTestE220Module(LORA_RX_PIN, LORA_TX_PIN, LORA_AUX_PIN, LORA_M0_PIN, LORA_M1_PIN, LORA_UART_BAUD);
+    if (activeLink != SWAMN_LINK_LORA) {
+      Serial2.end();
+    }
   }
 }
 
@@ -548,12 +635,14 @@ void setup() {
   boatSessionId = (uint8_t)(esp_random() & 0xFF);
   boat.begin();
   sensors.begin();
+  activeLink = loadActiveLink();
   initRadio();
 
   lastRxAnyMs     = millis();
   lastTelemetryMs = millis();
   lastFsInfoMs    = millis();
-  Serial.println("[BOOT] Ready. USB commands: STATUS, PING, RTH, STOP, CAL START/STOP/ALIGN/INVERT/RESET");
+  Serial.printf("[BOOT] Ready (Link=%s). USB commands: STATUS, PING, RTH, STOP, LINK LORA|ESPNOW, LORA TEST, CAL START/STOP/ALIGN/INVERT/RESET\n",
+                (activeLink == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW");
 }
 
 void loop() {
@@ -563,11 +652,12 @@ void loop() {
   pollUsbSerialCli();
 
   uint32_t now = millis();
-  uint32_t tlmInterval = (SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? TELEMETRY_LORA_MS : TELEMETRY_ESPNOW_MS;
-  uint32_t fsInterval  = (SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? FAILSAFE_LORA_MS : FAILSAFE_ESPNOW_MS;
-  uint32_t rxQuietMs   = (SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? 120UL : 55UL;
-  uint32_t tlmGapMs    = (SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? 240UL : 60UL;
-  bool     loraIdle    = (SWAMN_ACTIVE_LINK != SWAMN_LINK_LORA) ||
+  bool isLora = (activeLink == SWAMN_LINK_LORA);
+  uint32_t tlmInterval = isLora ? TELEMETRY_LORA_MS : TELEMETRY_ESPNOW_MS;
+  uint32_t fsInterval  = isLora ? FAILSAFE_LORA_MS : FAILSAFE_ESPNOW_MS;
+  uint32_t rxQuietMs   = isLora ? 120UL : 55UL;
+  uint32_t tlmGapMs    = isLora ? 240UL : 60UL;
+  bool     loraIdle    = !isLora ||
                          !swamnLoraAuxSeenHigh || (digitalRead(LORA_AUX_PIN) == HIGH);
 
   // Schedule half-duplex telemetry cleanly in quiet gap after RX when E220 FIFO is idle

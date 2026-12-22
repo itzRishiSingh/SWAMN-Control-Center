@@ -441,8 +441,8 @@ public:
       }
     }
 
-    // 5-Minute No-Command Idle Auto-RTH (applies in all non-RTH modes when > 5m from Home)
-    if (fsCfg.idle_rth_s > 0 && !estopLatched && homeSet && navMode != NAV_RTH &&
+    // 5-Minute No-Command Idle Auto-RTH (applies in NAV_MANUAL only when > 5m from Home)
+    if (fsCfg.idle_rth_s > 0 && !estopLatched && homeSet && navMode == NAV_MANUAL &&
         sensors.isFixValid() && (now - lastUserCmdMs >= (uint32_t)fsCfg.idle_rth_s * 1000UL)) {
       double curLat = (fabs(sensors.smoothLat) > 0.0001) ? sensors.smoothLat : sensors.lat;
       double curLon = (fabs(sensors.smoothLon) > 0.0001) ? sensors.smoothLon : sensors.lon;

@@ -1234,6 +1234,16 @@ class SwamnControlCenter(QMainWindow):
 
         lo.addStretch()
 
+        self._hdr_link_btn = QPushButton("LINK: --")
+        self._hdr_link_btn.setFixedHeight(30)
+        self._hdr_link_btn.setToolTip("Active Shore<->Boat radio link (click to switch between LoRa and ESP-NOW)")
+        self._hdr_link_btn.setStyleSheet(
+            f"background:{CARD2};color:{DIM};border:1px solid {BORDER2};"
+            "border-radius:10px;padding:4px 11px;font-size:11px;font-weight:700;letter-spacing:0.6px;"
+        )
+        self._hdr_link_btn.clicked.connect(self._open_radio_link_dialog)
+        lo.addWidget(self._hdr_link_btn)
+
         self._hdr_fs_banner = QLabel("SAFE")
         self._hdr_fs_banner.setStyleSheet(
             f"background:rgba(16,185,129,18);color:{SUCCESS};"
@@ -2569,6 +2579,11 @@ if (demoStopBtn) {{
         self._motor_online = True
         self._motor_last_rx = time.time()
 
+        link_mode = str(data.get("link", "") or "").upper()
+        if link_mode in ("LORA", "ESP-NOW"):
+            self._active_radio_link = link_mode
+            self._update_radio_link_ui(link_mode, bool(data.get("link_ok", True)))
+
         if hasattr(self, "tel_slew"):
             self.tel_slew.setText(f"Slew Rate: {data.get('slew_rate', '--')}")
             self.tel_pid.setText(f"PID: P={data.get('pid_p', '--')} I={data.get('pid_i', '--')} D={data.get('pid_d', '--')}")
@@ -3031,6 +3046,112 @@ if (demoStopBtn) {{
                 self._log("🛡 Geofence DISARMED.", WARN)
             self.signals.ui_task.emit(_ui)
         threading.Thread(target=_do, daemon=True).start()
+
+    def _update_radio_link_ui(self, link_mode: str, link_ok: bool = True):
+        is_lora = (link_mode == "LORA")
+        fg = ACCENT2 if is_lora else SUCCESS
+        bg = "rgba(0,122,217,32)" if is_lora else "rgba(16,185,129,24)"
+        bd = ACCENT if is_lora else SUCCESS
+        if hasattr(self, "_hdr_link_btn"):
+            self._hdr_link_btn.setText(f"LINK: {link_mode}")
+            self._hdr_link_btn.setStyleSheet(
+                f"background:{bg};color:{fg};border:1px solid {bd};"
+                "border-radius:10px;padding:4px 11px;font-size:11px;font-weight:700;letter-spacing:0.6px;"
+            )
+        if hasattr(self, "_settings_link_lbl"):
+            state_txt = "connected" if link_ok else "waiting for boat"
+            self._settings_link_lbl.setText(f"Active Link: {link_mode}  ({state_txt})")
+            self._settings_link_lbl.setStyleSheet(f"color:{fg};font-size:12px;font-weight:700;")
+
+    def _switch_radio_link(self, mode: str, local_only: bool = False):
+        mode_norm = mode.strip().lower()
+        label = "LoRa" if mode_norm == "lora" else "ESP-NOW"
+        base = self._url("motor_url")
+        if not is_valid_ip_url(base):
+            base = self._url("ap_url")
+        if not is_valid_ip_url(base):
+            self._log("Radio link switch failed: configure Motor / Shore Remote URL (e.g. http://192.168.4.1) first.", DANGER)
+            return
+
+        scope = "Shore Remote only" if local_only else "Boat + Shore Remote"
+        self._log(f"Switching {scope} radio link -> {label}...", ACCENT2)
+
+        def _do():
+            try:
+                res = http_json(
+                    base,
+                    "/api/link",
+                    params={"mode": mode_norm, "local_only": "1" if local_only else "0"},
+                    timeout=3.0,
+                )
+                if isinstance(res, dict) and res.get("ok"):
+                    st = res.get("status", "")
+                    if st == "switched_local":
+                        self._log(f"Shore Remote switched to {label}.", SUCCESS)
+                    elif st == "already_active":
+                        self._log(f"Radio link is already {label}.", SUCCESS)
+                    else:
+                        self._log(f"Sent {label} switch command to Boat (waiting ACK)...", ACCENT2)
+                    time.sleep(0.9 if local_only else 1.8)
+                    if not self._closing:
+                        self.signals.ui_task.emit(self.ping_all)
+                else:
+                    err = res.get("error", str(res)) if isinstance(res, dict) else str(res)
+                    self._log(f"Radio link switch failed: {err}", DANGER)
+            except Exception as exc:
+                self._log(f"Radio link switch error: {exc}", DANGER)
+
+        threading.Thread(target=_do, daemon=True, name="swamn-link-switch").start()
+
+    def _open_radio_link_dialog(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Radio Link Switcher (LoRa <-> ESP-NOW)")
+        dlg.setMinimumWidth(420)
+        lo = QVBoxLayout(dlg)
+        lo.setSpacing(10)
+        lo.setContentsMargins(16, 16, 16, 16)
+
+        cur = getattr(self, "_active_radio_link", "Unknown")
+        hdr = QLabel(f"Current Active Link:  {cur}")
+        hdr.setStyleSheet(f"color:{ACCENT2};font-size:14px;font-weight:800;")
+        lo.addWidget(hdr)
+
+        desc = small_label(
+            "Switch Both commands the Boat ESP32 over the current link first, then switches the Shore Remote.\n"
+            "Use Remote Only if Boat & Shore Remote are out of sync.",
+            DIM,
+        )
+        lo.addWidget(desc)
+
+        r1 = QHBoxLayout()
+        b_both_lora = QPushButton("Switch Both -> LoRa")
+        b_both_lora.setObjectName("primary")
+        b_both_lora.setMinimumHeight(36)
+        b_both_esp = QPushButton("Switch Both -> ESP-NOW")
+        b_both_esp.setObjectName("success")
+        b_both_esp.setMinimumHeight(36)
+        r1.addWidget(b_both_lora)
+        r1.addWidget(b_both_esp)
+        lo.addLayout(r1)
+
+        r2 = QHBoxLayout()
+        b_loc_lora = QPushButton("Remote Only -> LoRa")
+        b_loc_lora.setMinimumHeight(32)
+        b_loc_esp = QPushButton("Remote Only -> ESP-NOW")
+        b_loc_esp.setMinimumHeight(32)
+        r2.addWidget(b_loc_lora)
+        r2.addWidget(b_loc_esp)
+        lo.addLayout(r2)
+
+        b_both_lora.clicked.connect(lambda: (self._switch_radio_link("lora", False), dlg.accept()))
+        b_both_esp.clicked.connect(lambda: (self._switch_radio_link("espnow", False), dlg.accept()))
+        b_loc_lora.clicked.connect(lambda: (self._switch_radio_link("lora", True), dlg.accept()))
+        b_loc_esp.clicked.connect(lambda: (self._switch_radio_link("espnow", True), dlg.accept()))
+
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(dlg.reject)
+        lo.addWidget(close_btn, alignment=Qt.AlignRight)
+        dlg.exec_()
 
     def _open_failsafe_dialog(self):
         dlg = QDialog(self)
@@ -3744,6 +3865,29 @@ if (demoStopBtn) {{
         npl.addLayout(nprow)
         lo.addWidget(npc)
 
+        # ── Runtime Radio Link Switcher (LoRa <-> ESP-NOW) ───────────────────
+        rlc, rll = card("Radio Link  (Shore Remote \u2194 Boat ESP32)")
+        cur_lnk = getattr(self, "_active_radio_link", "Unknown")
+        self._settings_link_lbl = QLabel(f"Active Link: {cur_lnk}")
+        self._settings_link_lbl.setStyleSheet(f"color:{ACCENT2};font-size:12px;font-weight:700;")
+        rll.addWidget(self._settings_link_lbl)
+        rll.addWidget(small_label(
+            "Switch between E220 LoRa and built-in 2.4 GHz ESP-NOW at runtime without reflashing.\n"
+            "\"Switch Both\" updates Boat first, then Shore Remote. Use \"Remote Only\" if out of sync.", DIM))
+        rlrow1 = QHBoxLayout()
+        b_rl_lora = QPushButton("Switch Both \u2192 LoRa"); b_rl_lora.setObjectName("primary")
+        b_rl_esp  = QPushButton("Switch Both \u2192 ESP-NOW"); b_rl_esp.setObjectName("success")
+        b_rl_loc_lora = QPushButton("Remote Only \u2192 LoRa")
+        b_rl_loc_esp  = QPushButton("Remote Only \u2192 ESP-NOW")
+        b_rl_lora.clicked.connect(lambda: self._switch_radio_link("lora", False))
+        b_rl_esp.clicked.connect(lambda: self._switch_radio_link("espnow", False))
+        b_rl_loc_lora.clicked.connect(lambda: self._switch_radio_link("lora", True))
+        b_rl_loc_esp.clicked.connect(lambda: self._switch_radio_link("espnow", True))
+        rlrow1.addWidget(b_rl_lora); rlrow1.addWidget(b_rl_esp)
+        rlrow1.addWidget(b_rl_loc_lora); rlrow1.addWidget(b_rl_loc_esp); rlrow1.addStretch()
+        rll.addLayout(rlrow1)
+        lo.addWidget(rlc)
+
         # ── Board IP fields ──────────────────────────────────────────────────
         ic, il = card("Board IP Addresses")
         il.setSpacing(8)          # breathing room between rows
@@ -4031,12 +4175,15 @@ if (demoStopBtn) {{
             self._btn_cal_spin.style().unpolish(self._btn_cal_spin)
             self._btn_cal_spin.style().polish(self._btn_cal_spin)
 
+        def _is_cal_ok(res):
+            return isinstance(res, dict) and (res.get("status") == "ok" or (res.get("ok") is True and res.get("status") != "error"))
+
         def _toggle_spin_cal():
             if not self._cal_spinning:
                 self._btn_cal_spin.setEnabled(False)
                 def _started(ok, res):
                     self._btn_cal_spin.setEnabled(True)
-                    if ok and res.get("status") == "ok":
+                    if ok and _is_cal_ok(res):
                         _set_spin_btn(True)
                         self._cal_status_lbl.setText("Rotate the boat slowly 360° (2 turns), then click Finish.")
                         self._cal_status_lbl.setStyleSheet(f"color:{WARN};font-size:11px;font-weight:600;")
@@ -4050,7 +4197,7 @@ if (demoStopBtn) {{
                 def _stopped(ok, res):
                     self._btn_cal_spin.setEnabled(True)
                     _set_spin_btn(False)
-                    if ok and res.get("status") == "ok":
+                    if ok and _is_cal_ok(res):
                         c = res.get("calibration", {})
                         msg = f"360° cal saved (samples={res.get('samples')}, off={c.get('offset_x')}/{c.get('offset_y')})"
                         self._cal_status_lbl.setText(msg)
@@ -4065,24 +4212,33 @@ if (demoStopBtn) {{
 
         def _flip_cw():
             def _done(ok, res):
-                if ok and res.get("status") == "ok":
+                if ok and _is_cal_ok(res):
                     inv = res.get("invert")
-                    msg = f"Direction flipped (invert={inv}) → {res.get('new_heading_deg')}°"
+                    hdg = res.get("new_heading_deg")
+                    hdg_str = f" → {hdg}°" if hdg is not None else ""
+                    msg = f"Direction flipped (invert={inv}){hdg_str}"
                     self._cal_status_lbl.setText(msg)
                     self._cal_status_lbl.setStyleSheet(f"color:{SUCCESS};font-size:11px;font-weight:600;")
                     self._log(f"🔄  {msg}", SUCCESS)
                 else:
-                    self._cal_status_lbl.setText(f"Flip failed: {res}")
+                    err = res.get("message", res) if isinstance(res, dict) else res
+                    self._cal_status_lbl.setText(f"Flip failed: {err}")
                     self._cal_status_lbl.setStyleSheet(f"color:{DANGER};font-size:11px;")
             _run_cal_request({"cmd": "invert"}, _done)
 
         def _align_front():
             tgt = self._cal_target_spin.value()
             def _done(ok, res):
-                if ok and res.get("status") == "ok":
+                if ok and _is_cal_ok(res):
                     off = res.get("heading_offset")
                     hdg = res.get("new_heading_deg")
-                    msg = f"Front aligned to {tgt:.1f}° (offset={off}°, now {hdg}°)"
+                    details = []
+                    if off is not None:
+                        details.append(f"offset={off}°")
+                    if hdg is not None:
+                        details.append(f"now {hdg}°")
+                    detail_str = f" ({', '.join(details)})" if details else ""
+                    msg = f"Front aligned to {tgt:.1f}°{detail_str}"
                     self._cal_status_lbl.setText(msg)
                     self._cal_status_lbl.setStyleSheet(f"color:{SUCCESS};font-size:11px;font-weight:600;")
                     self._log(f"🎯  {msg}", SUCCESS)
@@ -4096,12 +4252,13 @@ if (demoStopBtn) {{
         def _reset_cal():
             def _done(ok, res):
                 _set_spin_btn(False)
-                if ok and res.get("status") == "ok":
+                if ok and _is_cal_ok(res):
                     self._cal_status_lbl.setText("Calibration reset to defaults.")
                     self._cal_status_lbl.setStyleSheet(f"color:{WARN};font-size:11px;")
                     self._log("↺  Compass calibration reset.", WARN)
                 else:
-                    self._cal_status_lbl.setText(f"Reset failed: {res}")
+                    err = res.get("message", res) if isinstance(res, dict) else res
+                    self._cal_status_lbl.setText(f"Reset failed: {err}")
             _run_cal_request({"cmd": "reset"}, _done)
 
         self._btn_cal_spin.clicked.connect(_toggle_spin_cal)
@@ -5746,20 +5903,30 @@ if (demoStopBtn) {{
         compass_ok = bool(gps.get("compass_ok"))
         hdg_raw    = gps.get("heading_deg")         # magnetometer heading (or null)
         gps_course = gps.get("gps_course_deg")      # GPS module course-over-ground
+        raw_spd    = gps.get("speed_kmph")
+        if raw_spd is None:
+            raw_spd = gps.get("speed_kmh")
+        try:
+            spd_kmph = float(raw_spd if raw_spd is not None else 0.0)
+        except (TypeError, ValueError):
+            spd_kmph = 0.0
+        cog_valid  = has_fix and (gps_course is not None) and (spd_kmph > 0.5)
 
         # 1. Fused heading — blended GPS course + compass (highest stability)
         fused_hdg = gps.get("fused_heading_deg")
-        if fused_hdg is not None and (compass_ok or float(fused_hdg) != 0.0 or gps_course is not None):
+        if fused_hdg is not None and (compass_ok or cog_valid):
             self.last_heading      = float(fused_hdg)
             self.last_heading_src  = "fused"
         # 2. Magnetometer
         elif compass_ok and hdg_raw is not None:
             self.last_heading      = float(hdg_raw)
             self.last_heading_src  = "mag"
-        # 3. GPS course fallback — works whenever moving >0.3 km/h
-        elif gps_course is not None:
+        # 3. GPS course fallback — works whenever moving >0.5 km/h with valid fix
+        elif cog_valid:
             self.last_heading      = float(gps_course)
             self.last_heading_src  = "gps"
+        elif not compass_ok:
+            self.last_heading      = None
 
         if has_fix:
             # Prefer EKF-smoothed coordinates for sub-meter position stability

@@ -14,7 +14,7 @@
 // Choose SWAMN_LINK_LORA   when EBYTE E220-900T22D UART modules are wired.
 // Choose SWAMN_LINK_ESPNOW for zero-hardware desk testing between 2 ESP32s!
 #ifndef SWAMN_ACTIVE_LINK
-#define SWAMN_ACTIVE_LINK       SWAMN_LINK_LORA
+#define SWAMN_ACTIVE_LINK       SWAMN_LINK_ESPNOW
 #endif
 
 // ESP-NOW RF channel (must match Shore ESP32 SoftAP channel)

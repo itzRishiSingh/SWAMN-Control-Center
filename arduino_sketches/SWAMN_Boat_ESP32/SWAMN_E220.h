@@ -99,3 +99,71 @@ static inline bool swamnLoraSendRaw(uint8_t auxPin, const uint8_t *buf, size_t l
   }
   return Serial2.write(buf, len) == len;
 }
+
+struct SwamnE220Diag {
+  bool    auxHigh;
+  bool    uartOk;
+  uint8_t addh;
+  uint8_t addl;
+  uint8_t reg0;
+  uint8_t reg1;
+  uint8_t reg2;
+  uint8_t reg3;
+  uint8_t rawBytes;
+};
+
+static inline SwamnE220Diag swamnTestE220Module(uint8_t rxPin, uint8_t txPin, uint8_t auxPin,
+                                                uint8_t m0Pin, uint8_t m1Pin, uint32_t baud) {
+  SwamnE220Diag d = {};
+  pinMode(auxPin, INPUT);
+  pinMode(rxPin, INPUT_PULLUP);
+  pinMode(m0Pin, OUTPUT);
+  pinMode(m1Pin, OUTPUT);
+
+  Serial2.setRxBufferSize(512);
+  Serial2.begin(9600, SERIAL_8N1, rxPin, txPin);
+
+  digitalWrite(m0Pin, HIGH);
+  digitalWrite(m1Pin, HIGH);
+  d.auxHigh = swamnWaitLoraAuxHigh(auxPin, 500);
+  delay(20);
+  while (Serial2.available() > 0) Serial2.read();
+
+  const uint8_t readCmd[3] = { 0xC1, 0x00, 0x06 };
+  Serial2.write(readCmd, sizeof(readCmd));
+  Serial2.flush();
+
+  uint8_t resp[9] = {0};
+  uint8_t rIdx = 0;
+  uint32_t t0 = millis();
+  while ((millis() - t0) < 350 && rIdx < sizeof(resp)) {
+    if (Serial2.available() > 0) resp[rIdx++] = (uint8_t)Serial2.read();
+    else delay(1);
+  }
+  d.rawBytes = rIdx;
+  if (rIdx >= 9 && resp[0] == 0xC1 && resp[1] == 0x00 && resp[2] == 0x06) {
+    d.uartOk = true;
+    d.addh   = resp[3];
+    d.addl   = resp[4];
+    d.reg0   = resp[5];
+    d.reg1   = resp[6];
+    d.reg2   = resp[7];
+    d.reg3   = resp[8];
+    Serial.printf("[LORA TEST] PASS: AUX=%s, UART=OK, CH=%u (%.3f MHz), REG0=0x%02X, REG1=0x%02X, REG3=0x%02X\n",
+                  d.auxHigh ? "HIGH" : "LOW",
+                  d.reg2, 850.125f + (float)d.reg2, d.reg0, d.reg1, d.reg3);
+  } else {
+    d.uartOk = false;
+    Serial.printf("[LORA TEST] FAIL: AUX=%s, UART got %u/9 bytes (check VCC=5V, GND, TXD->%u, RXD->%u, M0->%u, M1->%u, AUX->%u)\n",
+                  d.auxHigh ? "HIGH" : "LOW", rIdx, rxPin, txPin, m0Pin, m1Pin, auxPin);
+  }
+
+  digitalWrite(m0Pin, LOW);
+  digitalWrite(m1Pin, LOW);
+  swamnWaitLoraAuxHigh(auxPin, 500);
+  if (baud != 9600) {
+    Serial2.updateBaudRate(baud);
+  }
+  while (Serial2.available() > 0) Serial2.read();
+  return d;
+}

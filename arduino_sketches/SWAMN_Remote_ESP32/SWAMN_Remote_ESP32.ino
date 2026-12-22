@@ -9,7 +9,10 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <ESPmDNS.h>
 #include <esp_wifi.h>
+#include <esp_now.h>
+#include <Preferences.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,11 +21,8 @@
 #include "SWAMN_Protocol.h"
 #include "SWAMN_E220.h"
 #include "SWAMN_WS_Server.h"
+#include "SWAMN_ErrorLed.h"
 #include "web_ui.h"
-
-#if SWAMN_ACTIVE_LINK == SWAMN_LINK_ESPNOW
-#include <esp_now.h>
-#endif
 
 // ── Reliable Command Queue Item ───────────────────────────────────────────────
 struct ReliableCmd {
@@ -33,9 +33,10 @@ struct ReliableCmd {
 
 static constexpr uint8_t REL_QUEUE_CAP = 64;
 
-WebServer     httpServer(80);
-SwamnWsServer wsServer(81);
-SwamnFrameParser rxParser;
+WebServer              httpServer(80);
+SwamnWsServer          wsServer(81);
+SwamnFrameParser       rxParser;
+SwamnErrorLedScheduler errLed;
 
 // Link & sequence tracking
 uint8_t  lastBoatSess    = 0;
@@ -44,15 +45,42 @@ bool     hasBoatSeq      = false;
 uint8_t  remoteSessionId = 0;
 uint16_t remoteTxSeq     = 1;
 
-uint32_t lastBoatRxMs    = 0;
-bool     boatRxEver      = false;
-bool     needInitialSync = true;
+uint32_t lastBoatRxMs     = 0;
+bool     boatRxEver       = false;
+bool     needInitialSync  = true;
+uint32_t lastInitialSyncMs = 0;
+
+// Radio diagnostics counters (exposed on /api/debug)
+uint32_t dbgTxDrive = 0;
+uint32_t dbgTxHb    = 0;
+uint32_t dbgTxRel   = 0;
+uint32_t dbgRxTlm     = 0;
+uint32_t dbgRxFs      = 0;
+uint32_t dbgRxAck     = 0;
+uint32_t dbgRxBytes   = 0;
+uint32_t dbgRxFrames  = 0;
+uint32_t dbgRxSeqDrop = 0;
+int8_t   dbgLastDrvL  = 0;
+int8_t   dbgLastDrvR  = 0;
+uint8_t  dbgLastAckType = 0;
+uint16_t dbgLastAckSeq  = 0;
+uint32_t dbgRxCalStatus = 0;
+uint8_t  dbgLastCalAckStatus = 0;
+int32_t  dbgLastCalAckVal    = 0;
+uint8_t  dbgLastRxType  = 0;
+uint8_t  dbgLastRxLen   = 0;
+uint8_t  dbgLastRxSess  = 0;
+uint16_t dbgLastRxSeq   = 0;
 uint32_t lastHeartbeatMs = 0;
 uint32_t lastDriveSentMs = 0;
+uint32_t lastLoraTxMs    = 0;
 uint32_t lastWsTickMs    = 0;
 uint32_t lastLedMs       = 0;
 bool     ledState        = false;
-bool     lastDriveActive = false;
+bool     lastDriveActive        = false;
+bool     pendingZeroDrive       = false;
+uint8_t  pendingZeroConfirmLeft = 0;
+uint32_t zeroConfirmAtMs        = 0;
 bool     estopLatched    = false;
 uint32_t lastCommandMs   = 0;
 
@@ -93,13 +121,25 @@ FailsafeConfigPayload stagedFs = {
   DEFAULT_FS_FLAGS
 };
 
-#if SWAMN_ACTIVE_LINK == SWAMN_LINK_ESPNOW
+uint8_t  activeLink         = SWAMN_ACTIVE_LINK;
+bool     loraRadioReady     = false;
+bool     espNowRadioReady   = false;
+bool     wifiApOk           = false;
+uint8_t  pendingLinkTarget  = 0;
+uint32_t pendingLinkStartMs = 0;
+
+String staSsid          = STA_SSID;
+String staPass          = STA_PASS;
+bool   staPrevConnected = false;
+bool   mdnsStarted      = false;
+
 static const uint8_t BROADCAST_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 static portMUX_TYPE  espNowMux = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t       espNowRxRing[8][SWAMN_MAX_FRAME];
 static uint8_t       espNowRxLen[8];
 static volatile uint8_t espNowHead = 0;
 static volatile uint8_t espNowTail = 0;
+static volatile bool    espNowOverflow = false;
 
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
 void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
@@ -115,10 +155,11 @@ void onEspNowRecv(const uint8_t *mac, const uint8_t *data, int len) {
     memcpy(espNowRxRing[espNowHead], data, len);
     espNowRxLen[espNowHead] = (uint8_t)len;
     espNowHead = next;
+  } else {
+    espNowOverflow = true;
   }
   portEXIT_CRITICAL_ISR(&espNowMux);
 }
-#endif
 
 // ── Minimal Zero-Dependency JSON Helpers ──────────────────────────────────────
 const char *jsonFindKey(const char *json, const char *key) {
@@ -189,46 +230,204 @@ bool jsonGetBoolInt(const char *json, const char *key, bool &outVal) {
   return true;
 }
 
-// ── Radio Transport Helpers ───────────────────────────────────────────────────
-void initRadio() {
-#if SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA
-  swamnInitE220Module(LORA_RX_PIN, LORA_TX_PIN, LORA_AUX_PIN, LORA_M0_PIN, LORA_M1_PIN,
-                      LORA_UART_BAUD, E220_AUTO_CONFIG != 0, E220_CHANNEL,
-                      E220_AIR_RATE_BITS, E220_POWER_BITS);
-#else
-  esp_wifi_set_channel(AP_CHANNEL, WIFI_SECOND_CHAN_NONE);
-  if (esp_now_init() == ESP_OK) {
-    esp_now_peer_info_t peer = {};
-    memcpy(peer.peer_addr, BROADCAST_MAC, 6);
-    peer.channel = AP_CHANNEL;
-    peer.ifidx   = WIFI_IF_AP;
-    peer.encrypt = false;
-    esp_now_add_peer(&peer);
-    esp_now_register_recv_cb(onEspNowRecv);
-    Serial.printf("[RADIO] ESP-NOW bench link ready (Channel %d).\n", AP_CHANNEL);
-  } else {
-    Serial.println("[RADIO] ERROR: esp_now_init() failed!");
+// ── Radio Transport & NVS Persistence Helpers ─────────────────────────────────
+inline uint32_t driveMinIntervalMs() {
+  return (activeLink == SWAMN_LINK_LORA) ? 60UL : 45UL;
+}
+
+inline uint32_t reliableRetryMs() {
+  return (activeLink == SWAMN_LINK_LORA) ? 500UL : 160UL;
+}
+
+inline bool loraQuietForTx(uint32_t now, uint32_t minRxQuietMs = 60UL, uint32_t minTxSpaceMs = 90UL) {
+  if (activeLink != SWAMN_LINK_LORA) return true;
+  if (swamnLoraAuxSeenHigh && digitalRead(LORA_AUX_PIN) == LOW) return false;
+  if (boatRxEver && (now - lastBoatRxMs) < minRxQuietMs) return false;
+  if (lastLoraTxMs != 0 && (now - lastLoraTxMs) < minTxSpaceMs) return false;
+  return true;
+}
+
+uint8_t loadActiveLink() {
+  Preferences p;
+  if (!p.begin("swamn_radio", true)) return SWAMN_ACTIVE_LINK;
+  uint8_t v = p.getUChar("link", SWAMN_ACTIVE_LINK);
+  p.end();
+  return (v == SWAMN_LINK_LORA || v == SWAMN_LINK_ESPNOW) ? v : SWAMN_ACTIVE_LINK;
+}
+
+void saveActiveLink(uint8_t link) {
+  Preferences p;
+  if (!p.begin("swamn_radio", false)) {
+    errLed.triggerTransient(ERR_NVS_FAIL, millis());
+    return;
   }
-#endif
+  size_t w = p.putUChar("link", link);
+  p.end();
+  if (w != 1) {
+    errLed.triggerTransient(ERR_NVS_FAIL, millis());
+  }
+}
+
+void loadStaConfig() {
+  Preferences p;
+  if (!p.begin("swamn_wifi", true)) return;
+  String s = p.getString("ssid", STA_SSID);
+  String pw = p.getString("pass", STA_PASS);
+  p.end();
+  staSsid = s;
+  staPass = pw;
+}
+
+void saveStaConfig(const String &ssid, const String &pass) {
+  Preferences p;
+  if (!p.begin("swamn_wifi", false)) {
+    errLed.triggerTransient(ERR_NVS_FAIL, millis());
+    return;
+  }
+  size_t ws = p.putString("ssid", ssid);
+  size_t wp = p.putString("pass", pass);
+  p.end();
+  if ((ssid.length() > 0 && ws != ssid.length()) ||
+      (pass.length() > 0 && wp != pass.length())) {
+    errLed.triggerTransient(ERR_NVS_FAIL, millis());
+  }
+}
+
+void sanitizeJsonStr(const String &in, char *out, size_t outMax) {
+  if (!out || outMax == 0) return;
+  size_t j = 0;
+  for (size_t i = 0; i < (size_t)in.length() && j + 1 < outMax; i++) {
+    char c = in.charAt(i);
+    if (c == '"' || c == '\\' || (uint8_t)c < 0x20) c = '_';
+    out[j++] = c;
+  }
+  out[j] = '\0';
+}
+
+void broadcastTelemetry();
+bool enqueueReliable(uint8_t type, const void *payload, uint8_t len);
+
+void initRadio() {
+  if (activeLink == SWAMN_LINK_LORA) {
+    swamnTestE220Module(LORA_RX_PIN, LORA_TX_PIN, LORA_AUX_PIN, LORA_M0_PIN, LORA_M1_PIN, LORA_UART_BAUD);
+    swamnInitE220Module(LORA_RX_PIN, LORA_TX_PIN, LORA_AUX_PIN, LORA_M0_PIN, LORA_M1_PIN,
+                        LORA_UART_BAUD, E220_AUTO_CONFIG != 0, E220_CHANNEL,
+                        E220_AIR_RATE_BITS, E220_POWER_BITS);
+    loraRadioReady = true;
+  } else {
+    esp_wifi_set_channel(AP_CHANNEL, WIFI_SECOND_CHAN_NONE);
+    if (esp_now_init() == ESP_OK) {
+      esp_now_peer_info_t peer = {};
+      memcpy(peer.peer_addr, BROADCAST_MAC, 6);
+      peer.channel = AP_CHANNEL;
+      peer.ifidx   = WIFI_IF_AP;
+      peer.encrypt = false;
+      bool peerOk = (esp_now_add_peer(&peer) == ESP_OK);
+      bool cbOk   = (esp_now_register_recv_cb(onEspNowRecv) == ESP_OK);
+      if (peerOk && cbOk) {
+        espNowRadioReady = true;
+        Serial.printf("[RADIO] ESP-NOW link ready (Channel %d).\n", AP_CHANNEL);
+      } else {
+        espNowRadioReady = false;
+        esp_now_deinit();
+        Serial.println("[RADIO] ERROR: esp_now_add_peer/register_recv_cb failed!");
+      }
+    } else {
+      espNowRadioReady = false;
+      Serial.println("[RADIO] ERROR: esp_now_init() failed!");
+    }
+  }
+}
+
+void switchRadioLink(uint8_t newLink, bool persist) {
+  if (newLink != SWAMN_LINK_LORA && newLink != SWAMN_LINK_ESPNOW) return;
+  if (newLink == activeLink && (loraRadioReady || espNowRadioReady)) {
+    if (persist) saveActiveLink(newLink);
+    broadcastTelemetry();
+    return;
+  }
+
+  if (espNowRadioReady) {
+    esp_now_unregister_recv_cb();
+    esp_now_deinit();
+    espNowRadioReady = false;
+  }
+  if (loraRadioReady) {
+    Serial2.flush();
+    Serial2.end();
+    loraRadioReady = false;
+    swamnLoraAuxSeenHigh = false;
+  }
+
+  activeLink = newLink;
+  rxParser.reset();
+  portENTER_CRITICAL(&espNowMux);
+  espNowHead = 0;
+  espNowTail = 0;
+  portEXIT_CRITICAL(&espNowMux);
+  relInFlight     = false;
+  relHead         = 0;
+  relTail         = 0;
+  hasBoatSeq         = false;
+  boatRxEver         = false;
+  needInitialSync    = true;
+  lastLoraTxMs           = 0;
+  pendingZeroDrive       = false;
+  pendingZeroConfirmLeft = 0;
+  if (persist) saveActiveLink(newLink);
+
+  Serial.printf("[RADIO] Switching active link -> %s\n",
+                (activeLink == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW");
+  initRadio();
+  broadcastTelemetry();
+}
+
+const char *requestLinkSwitch(uint8_t targetLink, bool localOnly) {
+  if (targetLink != SWAMN_LINK_LORA && targetLink != SWAMN_LINK_ESPNOW) return "invalid";
+  if (localOnly) {
+    pendingLinkTarget = 0;
+    switchRadioLink(targetLink, true);
+    return "switched_local";
+  }
+  if (targetLink == activeLink) {
+    pendingLinkTarget = 0;
+    saveActiveLink(targetLink);
+    broadcastTelemetry();
+    return "already_active";
+  }
+  LinkConfigPayload cfg = { targetLink };
+  pendingLinkTarget  = targetLink;
+  pendingLinkStartMs = millis();
+  enqueueReliable(PKT_LINK_CFG, &cfg, sizeof(cfg));
+  return "pending_boat_ack";
 }
 
 bool radioSendRaw(const uint8_t *buf, size_t len) {
-#if SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA
-  return swamnLoraSendRaw(LORA_AUX_PIN, buf, len);
-#else
+  if (activeLink == SWAMN_LINK_LORA) {
+    bool ok = swamnLoraSendRaw(LORA_AUX_PIN, buf, len);
+    if (ok) lastLoraTxMs = millis();
+    return ok;
+  }
   return esp_now_send(BROADCAST_MAC, buf, len) == ESP_OK;
-#endif
 }
 
 bool sendFrameWithSeq(uint8_t type, uint16_t seq, const void *payload, uint8_t len) {
   uint8_t frame[SWAMN_MAX_FRAME];
   size_t flen = swamnBuildFrame(frame, sizeof(frame), type, remoteSessionId, seq, payload, len);
-  if (flen == 0) return false;
-  return radioSendRaw(frame, flen);
+  if (flen == 0 || !radioSendRaw(frame, flen)) {
+    errLed.triggerTransient(ERR_RADIO_TX_FAIL, millis());
+    return false;
+  }
+  return true;
 }
 
 bool sendPacketImmediate(uint8_t type, const void *payload, uint8_t len) {
-  return sendFrameWithSeq(type, remoteTxSeq++, payload, len);
+  bool ok = sendFrameWithSeq(type, remoteTxSeq++, payload, len);
+  if (ok) {
+    if (type == PKT_DRIVE) dbgTxDrive++;
+    else if (type == PKT_HEARTBEAT) dbgTxHb++;
+  }
+  return ok;
 }
 
 // ── Reliable Command Queue ────────────────────────────────────────────────────
@@ -244,6 +443,7 @@ bool enqueueReliable(uint8_t type, const void *payload, uint8_t len) {
   if (next == relTail) {
     // Drop oldest queued command if buffer overflows
     relTail = (uint8_t)((relTail + 1) % REL_QUEUE_CAP);
+    errLed.triggerTransient(ERR_RADIO_BUF_OVERFLOW, millis());
   }
   relQueue[relHead].type = type;
   relQueue[relHead].len  = len;
@@ -254,6 +454,15 @@ bool enqueueReliable(uint8_t type, const void *payload, uint8_t len) {
 
 void enqueueModeCmd(uint8_t modeCmd, double latDeg, double lonDeg, uint16_t paramM, int32_t rawLatOverride, bool useRawLat) {
   lastCommandMs = millis();
+  if (modeCmd == MODE_CMD_MANUAL ||
+      modeCmd == MODE_CMD_RTH ||
+      modeCmd == MODE_CMD_LOITER ||
+      modeCmd == MODE_CMD_MISSION ||
+      modeCmd == MODE_CMD_HEADING_HOLD ||
+      modeCmd == MODE_CMD_CRUISE_FWD ||
+      modeCmd == MODE_CMD_ORBIT) {
+    estopLatched = false;
+  }
   ModePayload m = {};
   m.mode    = modeCmd;
   m.lat_e7  = useRawLat ? rawLatOverride : (int32_t)llround(latDeg * 1e7);
@@ -282,23 +491,29 @@ void sendStopEstop() {
 void serviceReliableQueue() {
   uint32_t now = millis();
   if (relInFlight) {
-    if ((now - relSentMs) >= RELIABLE_RETRY_MS) {
+    if ((now - relSentMs) >= reliableRetryMs()) {
       if (relRetries < RELIABLE_MAX_RETRIES) {
-        relRetries++;
-        relSentMs = now;
-        sendFrameWithSeq(relCur.type, relCurSeq, relCur.payload, relCur.len);
+        if (!loraQuietForTx(now)) return;
+        if (sendFrameWithSeq(relCur.type, relCurSeq, relCur.payload, relCur.len)) {
+          relRetries++;
+          relSentMs = millis();
+          dbgTxRel++;
+        }
       } else {
         relInFlight = false;
+        errLed.triggerTransient(ERR_REL_CMD_TIMEOUT, now);
       }
     }
   }
   if (!relInFlight && relTail != relHead) {
+    if (!loraQuietForTx(now)) return;
     relCur = relQueue[relTail];
     relTail = (uint8_t)((relTail + 1) % REL_QUEUE_CAP);
     relCurSeq   = remoteTxSeq++;
     relRetries  = 0;
     relInFlight = true;
-    relSentMs   = now;
+    relSentMs   = millis();
+    dbgTxRel++;
     sendFrameWithSeq(relCur.type, relCurSeq, relCur.payload, relCur.len);
   }
 }
@@ -328,19 +543,33 @@ void dispatchDrive(int leftPct, int rightPct, bool estop, uint32_t sid, uint32_t
   uint32_t now = millis();
   if (l == 0 && r == 0) {
     // Avoid disrupting an in-flight reliable mission upload with redundant 0,0
-    if (!lastDriveActive && (relInFlight || relHead != relTail)) return;
-    lastDriveActive = false;
-    lastDriveSentMs = now;
+    if (!lastDriveActive && !pendingZeroDrive && pendingZeroConfirmLeft == 0 && (relInFlight || relHead != relTail)) return;
+    dbgLastDrvL = 0;
+    dbgLastDrvR = 0;
+    pendingZeroDrive = false;
     DrivePayload d = {0, 0, 0};
-    sendPacketImmediate(PKT_DRIVE, &d, sizeof(d));
+    if (sendPacketImmediate(PKT_DRIVE, &d, sizeof(d))) {
+      lastDriveActive        = false;
+      pendingZeroConfirmLeft = 2;
+      zeroConfirmAtMs        = millis() + 120UL;
+      lastDriveSentMs        = millis();
+    } else {
+      pendingZeroDrive = true;
+    }
     return;
   }
 
-  if (now - lastDriveSentMs < DRIVE_MIN_INTERVAL_MS) return;
-  lastDriveActive = true;
-  lastDriveSentMs = now;
+  pendingZeroDrive       = false;
+  pendingZeroConfirmLeft = 0;
+  if (now - lastDriveSentMs < driveMinIntervalMs()) return;
+  if (!loraQuietForTx(now, 40UL, 60UL)) return;
   DrivePayload d = {l, r, 0};
-  sendPacketImmediate(PKT_DRIVE, &d, sizeof(d));
+  if (sendPacketImmediate(PKT_DRIVE, &d, sizeof(d))) {
+    lastDriveActive = true;
+    lastDriveSentMs = millis();
+    dbgLastDrvL = l;
+    dbgLastDrvR = r;
+  }
 }
 
 void dispatchCalCmd(const char *cmd, double val) {
@@ -425,7 +654,7 @@ const char *extraModeStr(uint8_t m) {
 size_t buildTelemetryJson(char *out, size_t outMax) {
   uint32_t now = millis();
   bool linkOk = boatRxEver && ((now - lastBoatRxMs) < LINK_TIMEOUT_MS);
-  const char *linkName = (SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW";
+  const char *linkName = (activeLink == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW";
 
   bool fix         = (lastTlm.flags & TLM_FLAG_GPS_FIX) != 0;
   bool compassOk   = (lastTlm.flags & TLM_FLAG_COMPASS_OK) != 0;
@@ -455,9 +684,15 @@ size_t buildTelemetryJson(char *out, size_t outMax) {
   float hHdg  = (float)lastFs.hold_hdg_cdeg * 0.01f;
   bool  calAct = (lastCal.active != 0) || (lastTlm.cal_active != 0);
 
+  char safeStaSsid[64];
+  sanitizeJsonStr(staSsid, safeStaSsid, sizeof(safeStaSsid));
+  bool staConn = (WiFi.status() == WL_CONNECTED);
+  String staIpStr = staConn ? WiFi.localIP().toString() : "";
+
   int n = snprintf(
     out, outMax,
     "{\"link\":\"%s\",\"link_ok\":%s,\"fix\":%s,\"compass_ok\":%s,\"vbat\":%.2f,"
+    "\"sta_connected\":%s,\"sta_ssid\":\"%s\",\"sta_ip\":\"%s\","
     "\"lat\":%.7f,\"lon\":%.7f,\"speed_kmph\":%.2f,"
     "\"fused_heading_deg\":%.2f,\"heading_deg\":%.2f,\"mag_heading_deg\":%.2f,\"course_deg\":%.2f,"
     "\"sats\":%u,\"hdop\":%.2f,\"left\":%d,\"right\":%d,"
@@ -475,6 +710,9 @@ size_t buildTelemetryJson(char *out, size_t outMax) {
     fix ? "true" : "false",
     compassOk ? "true" : "false",
     vbat,
+    staConn ? "true" : "false",
+    safeStaSsid,
+    staIpStr.c_str(),
     lat, lon, spd,
     hdg, hdg, magH, crs,
     (unsigned)lastTlm.sats, hdop, (int)lastTlm.left_spd, (int)lastTlm.right_spd,
@@ -511,7 +749,7 @@ size_t buildTelemetryJson(char *out, size_t outMax) {
 
 void broadcastTelemetry() {
   if (wsServer.connectedCount() == 0) return;
-  char buf[1200];
+  char buf[1400];
   if (buildTelemetryJson(buf, sizeof(buf)) > 0) {
     wsServer.broadcastText(buf);
   }
@@ -519,51 +757,101 @@ void broadcastTelemetry() {
 
 // ── Incoming Radio Packet Handler ─────────────────────────────────────────────
 void handleBoatPacket() {
+  dbgRxFrames++;
+  dbgLastRxType = rxParser.pktType;
+  dbgLastRxLen  = rxParser.pktLen;
+  dbgLastRxSess = rxParser.pktSession;
+  dbgLastRxSeq  = rxParser.pktSeq;
+
   bool wasDown = !boatRxEver || ((millis() - lastBoatRxMs) >= LINK_TIMEOUT_MS);
   lastBoatRxMs = millis();
   boatRxEver   = true;
-  if (wasDown) needInitialSync = true;
+  if (wasDown && (millis() - lastInitialSyncMs >= 15000UL)) {
+    needInitialSync = true;
+  }
 
   SwamnSeqResult sq = swamnClassifySeq(rxParser.pktSession, rxParser.pktSeq,
                                        lastBoatSess, lastBoatSeq, hasBoatSeq);
-  if (sq != SEQ_NEW) return;
+  if (sq != SEQ_NEW) {
+    dbgRxSeqDrop++;
+    errLed.triggerTransient(ERR_RADIO_SEQ_DROP, millis());
+    return;
+  }
 
   bool shouldBroadcast = false;
   switch (rxParser.pktType) {
     case PKT_ACK: {
-      if (rxParser.pktLen < sizeof(AckPayload)) break;
+      if (rxParser.pktLen < sizeof(AckPayload)) {
+        errLed.triggerTransient(ERR_PKT_MALFORMED, millis());
+        break;
+      }
       AckPayload ack;
       memcpy(&ack, rxParser.pktPayload, sizeof(ack));
+      dbgRxAck++;
+      dbgLastAckType = ack.ack_type;
+      dbgLastAckSeq  = ack.ack_seq;
+      if (ack.ack_type == PKT_COMPASS_CAL) {
+        dbgLastCalAckStatus = ack.status;
+        dbgLastCalAckVal    = ack.value;
+      }
       if (relInFlight && ack.ack_seq == relCurSeq && ack.ack_type == relCur.type) {
         relInFlight = false;
+      }
+      if (ack.status != 0) {
+        errLed.triggerTransient(ERR_CMD_REJECTED, millis());
+      }
+      if (ack.ack_type == PKT_LINK_CFG && pendingLinkTarget != 0) {
+        if (ack.status == 0) {
+          uint8_t tgt = pendingLinkTarget;
+          pendingLinkTarget = 0;
+          switchRadioLink(tgt, true);
+          return;
+        } else {
+          pendingLinkTarget = 0;
+        }
       }
       break;
     }
 
     case PKT_TELEMETRY: {
-      if (rxParser.pktLen < sizeof(TelemetryPayload)) break;
+      if (rxParser.pktLen < sizeof(TelemetryPayload)) {
+        errLed.triggerTransient(ERR_PKT_MALFORMED, millis());
+        break;
+      }
       memcpy(&lastTlm, rxParser.pktPayload, sizeof(lastTlm));
+      dbgRxTlm++;
       shouldBroadcast = true;
       break;
     }
 
     case PKT_CAL_STATUS: {
-      if (rxParser.pktLen < sizeof(CalStatusPayload)) break;
+      if (rxParser.pktLen < sizeof(CalStatusPayload)) {
+        errLed.triggerTransient(ERR_PKT_MALFORMED, millis());
+        break;
+      }
       memcpy(&lastCal, rxParser.pktPayload, sizeof(lastCal));
+      dbgRxCalStatus++;
       shouldBroadcast = true;
       break;
     }
 
     case PKT_HOME_INFO: {
-      if (rxParser.pktLen < sizeof(HomeInfoPayload)) break;
+      if (rxParser.pktLen < sizeof(HomeInfoPayload)) {
+        errLed.triggerTransient(ERR_PKT_MALFORMED, millis());
+        break;
+      }
       memcpy(&lastHome, rxParser.pktPayload, sizeof(lastHome));
       shouldBroadcast = true;
       break;
     }
 
     case PKT_FAILSAFE_INFO: {
-      if (rxParser.pktLen < sizeof(FailsafeInfoPayload)) break;
+      if (rxParser.pktLen < sizeof(FailsafeInfoPayload)) {
+        errLed.triggerTransient(ERR_PKT_MALFORMED, millis());
+        break;
+      }
       memcpy(&lastFs, rxParser.pktPayload, sizeof(lastFs));
+      dbgRxFs++;
       stagedFs.idle_rth_s  = lastFs.idle_rth_s;
       stagedFs.link_rth_s  = lastFs.link_rth_s;
       stagedFs.vbat_rth_mv = lastFs.vbat_rth_mv;
@@ -572,6 +860,10 @@ void handleBoatPacket() {
       shouldBroadcast = true;
       break;
     }
+
+    default:
+      errLed.triggerTransient(ERR_PKT_MALFORMED, millis());
+      break;
   }
 
   if (shouldBroadcast) {
@@ -579,31 +871,44 @@ void handleBoatPacket() {
   }
 }
 
-void pollRadioRx() {
-#if SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA
-  while (Serial2.available() > 0) {
-    if (rxParser.feed((uint8_t)Serial2.read())) {
-      handleBoatPacket();
-    }
+static inline bool swamnFeedParserWithErrors(SwamnFrameParser &p, uint8_t b,
+                                             SwamnErrorLedScheduler &sched, uint32_t nowMs) {
+  uint8_t prevState = p.state;
+  uint8_t prevIdx   = p.idx;
+  bool ok = p.feed(b);
+  if (!ok && (prevState == 5 || (prevState == 2 && prevIdx == 4 && p.state == 0))) {
+    sched.triggerTransient(ERR_RADIO_CRC_FRAME, nowMs);
   }
-#else
-  while (espNowTail != espNowHead) {
-    uint8_t buf[SWAMN_MAX_FRAME];
-    uint8_t len = 0;
-    portENTER_CRITICAL(&espNowMux);
-    if (espNowTail != espNowHead) {
-      len = espNowRxLen[espNowTail];
-      memcpy(buf, espNowRxRing[espNowTail], len);
-      espNowTail = (espNowTail + 1) & 0x07;
-    }
-    portEXIT_CRITICAL(&espNowMux);
-    for (uint8_t i = 0; i < len; i++) {
-      if (rxParser.feed(buf[i])) {
+  return ok;
+}
+
+void pollRadioRx() {
+  uint32_t now = millis();
+  if (activeLink == SWAMN_LINK_LORA) {
+    while (Serial2.available() > 0) {
+      dbgRxBytes++;
+      if (swamnFeedParserWithErrors(rxParser, (uint8_t)Serial2.read(), errLed, now)) {
         handleBoatPacket();
       }
     }
+  } else {
+    while (espNowTail != espNowHead) {
+      uint8_t buf[SWAMN_MAX_FRAME];
+      uint8_t len = 0;
+      portENTER_CRITICAL(&espNowMux);
+      if (espNowTail != espNowHead) {
+        len = espNowRxLen[espNowTail];
+        memcpy(buf, espNowRxRing[espNowTail], len);
+        espNowTail = (espNowTail + 1) & 0x07;
+      }
+      portEXIT_CRITICAL(&espNowMux);
+      for (uint8_t i = 0; i < len; i++) {
+        if (swamnFeedParserWithErrors(rxParser, buf[i], errLed, now)) {
+          handleBoatPacket();
+        }
+      }
+    }
   }
-#endif
 }
 
 // ── Shared Waypoint Queue & JSON Helpers ──────────────────────────────────────
@@ -671,10 +976,16 @@ bool parseWaypointArray(const char *json, double *lats, double *lons, uint8_t ma
 // ── WebSocket Message Handler ─────────────────────────────────────────────────
 void onWsMessage(uint8_t clientIdx, const char *msg) {
   (void)clientIdx;
-  if (!msg || !*msg) return;
+  if (!msg || !*msg) {
+    errLed.triggerTransient(ERR_WS_JSON_INVALID, millis());
+    return;
+  }
 
   char op[24] = {0};
-  if (!jsonGetStr(msg, "op", op, sizeof(op))) return;
+  if (!jsonGetStr(msg, "op", op, sizeof(op))) {
+    errLed.triggerTransient(ERR_WS_JSON_INVALID, millis());
+    return;
+  }
 
   if (strcmp(op, "drive") == 0) {
     double l = 0, r = 0, seqD = 0, sidD = 0;
@@ -690,7 +1001,10 @@ void onWsMessage(uint8_t clientIdx, const char *msg) {
 
   if (strcmp(op, "mode") == 0) {
     char mode[24] = {0};
-    if (!jsonGetStr(msg, "mode", mode, sizeof(mode))) return;
+    if (!jsonGetStr(msg, "mode", mode, sizeof(mode))) {
+      errLed.triggerTransient(ERR_WS_JSON_INVALID, millis());
+      return;
+    }
     double lat = 0, lon = 0, param = 0, val = 0, deg = -1, rad = 0, spd = 0;
     jsonGetNum(msg, "lat", lat);
     jsonGetNum(msg, "lon", lon);
@@ -743,6 +1057,8 @@ void onWsMessage(uint8_t clientIdx, const char *msg) {
       if (!jsonGetNum(msg, "radius", rad)) rad = (param > 0) ? param : 12.0;
       uint16_t rM = (uint16_t)constrain((long)lround(rad), 2L, 500L);
       enqueueModeCmd(MODE_CMD_ORBIT, lat, lon, rM, 0, false);
+    } else {
+      errLed.triggerTransient(ERR_WS_JSON_INVALID, millis());
     }
     return;
   }
@@ -780,11 +1096,30 @@ void onWsMessage(uint8_t clientIdx, const char *msg) {
     return;
   }
 
+  if (strcmp(op, "link") == 0) {
+    char mode[16] = {0};
+    bool localOnly = false;
+    jsonGetStr(msg, "mode", mode, sizeof(mode));
+    jsonGetBoolInt(msg, "local_only", localOnly);
+    uint8_t target = 0;
+    if (strcasecmp(mode, "lora") == 0) target = SWAMN_LINK_LORA;
+    else if (strcasecmp(mode, "espnow") == 0 || strcasecmp(mode, "esp-now") == 0) target = SWAMN_LINK_ESPNOW;
+    if (target != 0) {
+      requestLinkSwitch(target, localOnly);
+    } else {
+      errLed.triggerTransient(ERR_WS_JSON_INVALID, millis());
+    }
+    return;
+  }
+
   if (strcmp(op, "mission") == 0) {
     double lats[MAX_WAYPOINTS];
     double lons[MAX_WAYPOINTS];
     uint8_t count = 0;
-    if (!parseWaypointArray(msg, lats, lons, MAX_WAYPOINTS, count) || count == 0) return;
+    if (!parseWaypointArray(msg, lats, lons, MAX_WAYPOINTS, count) || count == 0) {
+      errLed.triggerTransient(ERR_WS_JSON_INVALID, millis());
+      return;
+    }
 
     bool rthEnd = true, loop = false;
     jsonGetBoolInt(msg, "rth_end", rthEnd);
@@ -794,7 +1129,10 @@ void onWsMessage(uint8_t clientIdx, const char *msg) {
     queueWaypointSet(lats, lons, count);
     uint16_t flagsParam = (uint16_t)(0x04 | 0x08 | (rthEnd ? 0x01 : 0x00) | (loop ? 0x02 : 0x00));
     enqueueModeCmd(MODE_CMD_MISSION, 0.0, 0.0, flagsParam, 0, false);
+    return;
   }
+
+  errLed.triggerTransient(ERR_WS_JSON_INVALID, millis());
 }
 
 // ── HTTP Server Helpers & Handlers ────────────────────────────────────────────
@@ -805,6 +1143,9 @@ void sendHttpCorsHeaders() {
 }
 
 void sendHttpJson(const char *body, int code = 200) {
+  if (code == 400) {
+    errLed.triggerTransient(ERR_HTTP_BAD_REQ, millis());
+  }
   sendHttpCorsHeaders();
   httpServer.send(code, "application/json", body);
 }
@@ -875,7 +1216,7 @@ void handlePing() {
 }
 
 void handleApiGps() {
-  char buf[1200];
+  char buf[1400];
   buildTelemetryJson(buf, sizeof(buf));
   sendHttpJson(buf);
 }
@@ -892,11 +1233,16 @@ void handleStatus() {
   double hLat      = (double)lastHome.home_lat_e7 * 1e-7;
   double hLon      = (double)lastHome.home_lon_e7 * 1e-7;
   uint32_t msCmd   = (lastCommandMs > 0) ? (now - lastCommandMs) : 0UL;
+  bool staConn     = (WiFi.status() == WL_CONNECTED);
+  String staIpStr  = staConn ? WiFi.localIP().toString() : "";
+  char safeStaSsid[64];
+  sanitizeJsonStr(staSsid, safeStaSsid, sizeof(safeStaSsid));
 
-  char buf[768];
+  char buf[960];
   snprintf(buf, sizeof(buf),
            "{\"ok\":true,\"device\":\"SWAMN_Remote_ESP32\",\"link\":\"%s\",\"link_ok\":%s,\"link_alive\":%s,"
            "\"ip\":\"%s\",\"ap_clients\":%u,\"ws_clients\":%u,"
+           "\"sta_connected\":%s,\"sta_ssid\":\"%s\",\"sta_ip\":\"%s\","
            "\"left\":%d,\"right\":%d,\"estop\":%s,\"mode\":\"%s\","
            "\"rth_active\":%s,\"boat_rth\":%s,\"loiter_active\":%s,"
            "\"patrol_active\":%s,\"patrol_wp\":%u,\"patrol_total\":%u,"
@@ -904,12 +1250,15 @@ void handleStatus() {
            "\"home_set\":%s,\"home_lat\":%.7f,\"home_lon\":%.7f,"
            "\"ms_since_command\":%lu,\"vbat\":%.2f,\"trim\":%d,"
            "\"idle_rth_s\":%u,\"idle_rem_s\":%u,\"link_rth_s\":%u,\"link_rem_s\":%u}",
-           (SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW",
+           (activeLink == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW",
            linkOk ? "true" : "false",
            linkOk ? "true" : "false",
            WiFi.softAPIP().toString().c_str(),
            (unsigned)WiFi.softAPgetStationNum(),
            (unsigned)wsServer.connectedCount(),
+           staConn ? "true" : "false",
+           safeStaSsid,
+           staIpStr.c_str(),
            (int)lastTlm.left_spd, (int)lastTlm.right_spd,
            estopLatched ? "true" : "false",
            currentModeStr(),
@@ -1022,11 +1371,83 @@ void handleApiWpStart() {
 }
 
 void handleApiCompassCal() {
-  String cmd = httpServer.arg("cmd");
-  double val = httpServer.hasArg("val") ? httpServer.arg("val").toDouble()
-             : (httpServer.hasArg("target") ? httpServer.arg("target").toDouble() : 0.0);
-  dispatchCalCmd(cmd.c_str(), val);
-  sendHttpJson("{\"ok\":true}");
+  String cmd = httpServer.hasArg("cmd") ? httpServer.arg("cmd") : String("status");
+  cmd.trim();
+  cmd.toLowerCase();
+
+  double val = 0.0;
+  bool hasVal = httpServer.hasArg("val") || httpServer.hasArg("target") || httpServer.hasArg("deg");
+  if (httpServer.hasArg("val")) {
+    String vs = httpServer.arg("val");
+    vs.trim();
+    vs.toLowerCase();
+    if (cmd == "invert" && (vs == "true" || vs == "on" || vs == "yes")) val = 1.0;
+    else if (cmd == "invert" && (vs == "false" || vs == "off" || vs == "no")) val = 0.0;
+    else val = vs.toDouble();
+  } else if (httpServer.hasArg("target")) {
+    val = httpServer.arg("target").toDouble();
+  } else if (httpServer.hasArg("deg")) {
+    val = httpServer.arg("deg").toDouble();
+  } else if (cmd == "invert") {
+    val = -1.0;  // toggle when no explicit value provided
+  }
+  (void)hasVal;
+
+  uint32_t prevAck = dbgRxAck;
+  uint32_t prevCal = dbgRxCalStatus;
+  bool gotAck = false;
+  bool gotCal = false;
+
+  if (cmd != "status") {
+    dispatchCalCmd(cmd.c_str(), val);
+    bool linkOk = boatRxEver && ((millis() - lastBoatRxMs) < LINK_TIMEOUT_MS);
+    if (linkOk) {
+      uint32_t t0 = millis();
+      while ((millis() - t0) < 500UL) {
+        pollRadioRx();
+        serviceReliableQueue();
+        if (!gotAck && dbgRxAck != prevAck && dbgLastAckType == PKT_COMPASS_CAL) {
+          gotAck = true;
+        }
+        if (dbgRxCalStatus != prevCal) {
+          gotCal = true;
+        }
+        if (gotAck && gotCal) break;
+        delay(5);
+      }
+      if (gotAck && dbgLastCalAckStatus != 0) {
+        sendHttpJson("{\"ok\":false,\"status\":\"error\",\"message\":\"Compass not ready / command failed on boat.\"}", 400);
+        return;
+      }
+    }
+  }
+
+  bool calAct = (lastCal.active != 0) || (lastTlm.cal_active != 0);
+  bool inv    = (lastCal.invert != 0);
+  float bowOff = (float)lastCal.bow_offset_cdeg * 0.01f;
+  float decl   = (float)lastCal.decl_cdeg * 0.01f;
+  float sx     = (lastCal.scale_x_milli > 0) ? ((float)lastCal.scale_x_milli * 0.001f) : 1.0f;
+  float sy     = (lastCal.scale_y_milli > 0) ? ((float)lastCal.scale_y_milli * 0.001f) : 1.0f;
+  float hdg    = gotCal ? ((float)lastCal.heading_cdeg * 0.01f) : ((float)lastTlm.heading_cdeg * 0.01f);
+  const char *card = headingCardinal(hdg);
+
+  char buf[640];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":true,\"status\":\"ok\",\"active\":%s,\"samples\":%u,\"invert\":%s,"
+           "\"heading_offset\":%.2f,\"declination\":%.2f,"
+           "\"heading_deg\":%.2f,\"heading_cardinal\":\"%s\","
+           "\"new_heading_deg\":%.2f,\"new_heading_cardinal\":\"%s\","
+           "\"calibration\":{\"offset_x\":%d,\"offset_y\":%d,\"scale_x\":%.3f,\"scale_y\":%.3f,"
+           "\"declination\":%.2f,\"heading_offset\":%.2f,\"invert\":%s}}",
+           calAct ? "true" : "false",
+           (unsigned)lastCal.samples,
+           inv ? "true" : "false",
+           bowOff, decl,
+           hdg, card,
+           hdg, card,
+           (int)lastCal.off_x, (int)lastCal.off_y, sx, sy,
+           decl, bowOff, inv ? "true" : "false");
+  sendHttpJson(buf);
 }
 
 void handleApiFailsafe() {
@@ -1426,6 +1847,176 @@ void handlePcTrim() {
   sendHttpJson(buf);
 }
 
+void handleApiLink() {
+  String mode = "";
+  if (httpServer.hasArg("mode")) mode = httpServer.arg("mode");
+  else if (httpServer.hasArg("link")) mode = httpServer.arg("link");
+  mode.trim();
+  mode.toLowerCase();
+
+  bool localOnly = false;
+  if (httpServer.hasArg("local_only")) {
+    String lo = httpServer.arg("local_only");
+    lo.trim();
+    localOnly = (lo == "1" || lo == "true" || lo == "yes");
+  } else if (httpServer.hasArg("plain")) {
+    char mBuf[16] = {0};
+    if (mode.length() == 0 && jsonGetStr(httpServer.arg("plain").c_str(), "mode", mBuf, sizeof(mBuf))) {
+      mode = String(mBuf);
+      mode.trim();
+      mode.toLowerCase();
+    }
+    jsonGetBoolInt(httpServer.arg("plain").c_str(), "local_only", localOnly);
+  }
+
+  if (mode.length() == 0) {
+    char buf[128];
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"link\":\"%s\",\"pending\":%s}",
+             (activeLink == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW",
+             (pendingLinkTarget != 0) ? "true" : "false");
+    sendHttpJson(buf);
+    return;
+  }
+
+  uint8_t target = 0;
+  if (mode == "lora") target = SWAMN_LINK_LORA;
+  else if (mode == "espnow" || mode == "esp-now") target = SWAMN_LINK_ESPNOW;
+  if (target == 0) {
+    sendHttpJson("{\"ok\":false,\"error\":\"invalid mode (use lora or espnow)\"}", 400);
+    return;
+  }
+
+  const char *res = requestLinkSwitch(target, localOnly);
+  char buf[192];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":true,\"status\":\"%s\",\"link\":\"%s\",\"target\":\"%s\",\"local_only\":%s}",
+           res,
+           (activeLink == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW",
+           (target == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW",
+           localOnly ? "true" : "false");
+  sendHttpJson(buf);
+}
+
+void handleApiWifi() {
+  String ssid = "";
+  String pass = "";
+  bool hasSsid = false;
+  bool hasPass = false;
+  bool doClear = false;
+
+  if (httpServer.hasArg("ssid")) { ssid = httpServer.arg("ssid"); hasSsid = true; }
+  if (httpServer.hasArg("pass")) { pass = httpServer.arg("pass"); hasPass = true; }
+  if (httpServer.hasArg("clear")) {
+    String c = httpServer.arg("clear");
+    c.trim();
+    doClear = (c == "1" || c == "true" || c == "yes");
+  }
+  if (httpServer.hasArg("plain")) {
+    const char *pl = httpServer.arg("plain").c_str();
+    char sBuf[64] = {0}, pBuf[64] = {0};
+    if (!hasSsid && jsonGetStr(pl, "ssid", sBuf, sizeof(sBuf))) { ssid = String(sBuf); hasSsid = true; }
+    if (!hasPass && jsonGetStr(pl, "pass", pBuf, sizeof(pBuf))) { pass = String(pBuf); hasPass = true; }
+    bool cBool = false;
+    if (!doClear && jsonGetBoolInt(pl, "clear", cBool)) doClear = cBool;
+  }
+
+  if (doClear) {
+    staSsid = "";
+    staPass = "";
+    saveStaConfig("", "");
+    WiFi.disconnect(false, true);
+    staPrevConnected = false;
+    broadcastTelemetry();
+    Serial.println("[STA] Cleared Wi-Fi credentials & disconnected.");
+  } else if (hasSsid) {
+    ssid.trim();
+    if (ssid.length() == 0) {
+      sendHttpJson("{\"ok\":false,\"error\":\"empty ssid\"}", 400);
+      return;
+    }
+    staSsid = ssid;
+    staPass = pass;
+    saveStaConfig(staSsid, staPass);
+    WiFi.disconnect(false);
+    WiFi.begin(staSsid.c_str(), staPass.c_str());
+    staPrevConnected = false;
+    broadcastTelemetry();
+    Serial.printf("[STA] Saving & connecting to \"%s\"...\n", staSsid.c_str());
+  }
+
+  bool staConn = (WiFi.status() == WL_CONNECTED);
+  String staIpStr = staConn ? WiFi.localIP().toString() : "";
+  char safeStaSsid[64];
+  sanitizeJsonStr(staSsid, safeStaSsid, sizeof(safeStaSsid));
+  char buf[256];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":true,\"sta_connected\":%s,\"sta_ssid\":\"%s\",\"sta_ip\":\"%s\",\"mdns\":\"swamn.local\"}",
+           staConn ? "true" : "false", safeStaSsid, staIpStr.c_str());
+  sendHttpJson(buf);
+}
+
+void handleApiLoraTest() {
+  SwamnE220Diag d = swamnTestE220Module(LORA_RX_PIN, LORA_TX_PIN, LORA_AUX_PIN, LORA_M0_PIN, LORA_M1_PIN, LORA_UART_BAUD);
+  if (activeLink != SWAMN_LINK_LORA) {
+    Serial2.end();
+  }
+  bool linkOk = boatRxEver && ((millis() - lastBoatRxMs) < LINK_TIMEOUT_MS);
+  char buf[320];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":%s,\"aux_ok\":%s,\"uart_ok\":%s,\"raw_bytes\":%u,"
+           "\"addh\":%u,\"addl\":%u,"
+           "\"channel\":%u,\"freq_mhz\":%.3f,\"reg0\":%u,\"reg1\":%u,\"reg2\":%u,\"reg3\":%u,\"link_ok\":%s}",
+           (d.auxHigh && d.uartOk) ? "true" : "false",
+           d.auxHigh ? "true" : "false",
+           d.uartOk ? "true" : "false",
+           (unsigned)d.rawBytes,
+           (unsigned)d.addh, (unsigned)d.addl,
+           (unsigned)d.reg2,
+           850.125f + (float)d.reg2,
+           (unsigned)d.reg0, (unsigned)d.reg1, (unsigned)d.reg2, (unsigned)d.reg3,
+           linkOk ? "true" : "false");
+  sendHttpJson(buf);
+}
+
+void handleApiDebug() {
+  uint32_t now = millis();
+  uint32_t rxAgo = boatRxEver ? (now - lastBoatRxMs) : 0UL;
+  bool fix = (lastTlm.flags & TLM_FLAG_GPS_FIX) != 0;
+  bool compassOk = (lastTlm.flags & TLM_FLAG_COMPASS_OK) != 0;
+  bool missionAct = (lastTlm.flags & TLM_FLAG_MISSION_ACT) != 0;
+  char buf[768];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":true,\"link\":\"%s\",\"aux\":%d,\"rx_ago_ms\":%lu,"
+           "\"tx_drive\":%lu,\"tx_hb\":%lu,\"tx_rel\":%lu,"
+           "\"rx_tlm\":%lu,\"rx_fs\":%lu,\"rx_ack\":%lu,\"rx_bytes\":%lu,"
+           "\"rx_frames\":%lu,\"rx_seq_drop\":%lu,"
+           "\"last_rx_type\":%u,\"last_rx_len\":%u,\"last_rx_sess\":%u,\"last_rx_seq\":%u,"
+           "\"last_drv_l\":%d,\"last_drv_r\":%d,"
+           "\"boat_l\":%d,\"boat_r\":%d,\"sats\":%u,\"hdg\":%.1f,"
+           "\"fix\":%s,\"compass_ok\":%s,\"mission_active\":%s,\"wp_idx\":%u,\"wp_total\":%u,"
+           "\"mode\":\"%s\",\"fs_reason\":\"%s\","
+           "\"idle_rem_s\":%u,\"link_rem_s\":%u,"
+           "\"last_ack_type\":%u,\"last_ack_seq\":%u}",
+           (activeLink == SWAMN_LINK_LORA) ? "LORA" : "ESP-NOW",
+           digitalRead(LORA_AUX_PIN),
+           (unsigned long)rxAgo,
+           (unsigned long)dbgTxDrive, (unsigned long)dbgTxHb, (unsigned long)dbgTxRel,
+           (unsigned long)dbgRxTlm, (unsigned long)dbgRxFs, (unsigned long)dbgRxAck, (unsigned long)dbgRxBytes,
+           (unsigned long)dbgRxFrames, (unsigned long)dbgRxSeqDrop,
+           (unsigned)dbgLastRxType, (unsigned)dbgLastRxLen, (unsigned)dbgLastRxSess, (unsigned)dbgLastRxSeq,
+           (int)dbgLastDrvL, (int)dbgLastDrvR,
+           (int)lastTlm.left_spd, (int)lastTlm.right_spd,
+           (unsigned)lastTlm.sats, (float)lastTlm.heading_cdeg * 0.01f,
+           fix ? "true" : "false",
+           compassOk ? "true" : "false",
+           missionAct ? "true" : "false",
+           (unsigned)lastTlm.wp_idx, (unsigned)lastTlm.wp_total,
+           currentModeStr(), fsReasonStr(lastFs.last_fs_reason),
+           (unsigned)lastFs.idle_rem_s, (unsigned)lastFs.link_rem_s,
+           (unsigned)dbgLastAckType, (unsigned)dbgLastAckSeq);
+  sendHttpJson(buf);
+}
+
 void setupHttpAndWs() {
   httpServer.on("/",                       HTTP_GET,  handleRoot);
   httpServer.on("/ping",                   HTTP_GET,  handlePing);
@@ -1451,6 +2042,14 @@ void setupHttpAndWs() {
   httpServer.on("/api/hdg_hold",           HTTP_GET,  handleApiHdgHold);
   httpServer.on("/api/cruise",             HTTP_GET,  handleApiCruise);
   httpServer.on("/api/orbit",              HTTP_GET,  handleApiOrbit);
+  httpServer.on("/api/link",               HTTP_GET,  handleApiLink);
+  httpServer.on("/api/link",               HTTP_POST, handleApiLink);
+  httpServer.on("/link",                   HTTP_GET,  handleApiLink);
+  httpServer.on("/link",                   HTTP_POST, handleApiLink);
+  httpServer.on("/api/lora/test",          HTTP_GET,  handleApiLoraTest);
+  httpServer.on("/api/debug",              HTTP_GET,  handleApiDebug);
+  httpServer.on("/api/wifi",               HTTP_GET,  handleApiWifi);
+  httpServer.on("/api/wifi",               HTTP_POST, handleApiWifi);
 
   // PC Control Center & WebServer compatibility routes
   httpServer.on("/gps",                    HTTP_GET,  handlePcGpsCompass);
@@ -1516,6 +2115,9 @@ void setupHttpAndWs() {
   wsServer.begin(onWsMessage);
 }
 
+void updateRemoteErrorStates(uint32_t now);
+void updateRemoteStatusLed(uint32_t now);
+
 void setup() {
   Serial.begin(115200);
   delay(200);
@@ -1536,24 +2138,107 @@ void setup() {
 
   remoteSessionId = (uint8_t)((esp_random() & 0xFF) | 0x01);
 
-#if SWAMN_ACTIVE_LINK == SWAMN_LINK_ESPNOW
   WiFi.mode(WIFI_AP_STA);
-#else
-  WiFi.mode(WIFI_AP);
-#endif
   WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
-  WiFi.softAP(AP_SSID, AP_PASSWORD, AP_CHANNEL, 0, AP_MAX_CONN);
+  wifiApOk = WiFi.softAP(AP_SSID, AP_PASSWORD, AP_CHANNEL, 0, AP_MAX_CONN);
   esp_wifi_set_max_tx_power(AP_TX_POWER_UNIT);
 
   Serial.printf("[AP] SSID=%s  IP=%s  Ch=%d\n",
                 AP_SSID, WiFi.softAPIP().toString().c_str(), AP_CHANNEL);
 
+  loadStaConfig();
+  if (staSsid.length() > 0) {
+    WiFi.begin(staSsid.c_str(), staPass.c_str());
+    Serial.printf("[STA] Connecting to \"%s\"...\n", staSsid.c_str());
+  }
+
+  activeLink = loadActiveLink();
   initRadio();
   setupHttpAndWs();
 
   lastHeartbeatMs = millis();
   lastWsTickMs    = millis();
+  updateRemoteErrorStates(millis());
+  updateRemoteStatusLed(millis());
   Serial.println("[BOOT] Shore Ground Station ready at http://192.168.4.1 (WS :81)");
+}
+
+void updateRemoteErrorStates(uint32_t now) {
+  bool linkOk = boatRxEver && ((uint32_t)(now - lastBoatRxMs) < LINK_TIMEOUT_MS);
+
+  // Consume ISR overflow flag safely outside ISR context
+  bool rxOv = false;
+  portENTER_CRITICAL(&espNowMux);
+  if (espNowOverflow) {
+    rxOv = true;
+    espNowOverflow = false;
+  }
+  portEXIT_CRITICAL(&espNowMux);
+  if (rxOv) {
+    errLed.triggerTransient(ERR_RADIO_BUF_OVERFLOW, now);
+  }
+
+  // Consume WebSocket server error flags
+  if (wsServer.errConnDrop || wsServer.errHandshakeOrFrame || wsServer.errBroadcastLen) {
+    wsServer.errConnDrop         = false;
+    wsServer.errHandshakeOrFrame = false;
+    wsServer.errBroadcastLen     = false;
+    errLed.triggerTransient(ERR_WS_CONN_FAIL, now);
+  }
+
+  // Group 1: Safety & Failsafe (boat-mirrored faults gated on boatRxEver && linkOk)
+  errLed.setPersistent(ERR_ESTOP_LATCHED, estopLatched);
+  errLed.setPersistent(ERR_GEOFENCE_BREACH,
+                       boatRxEver && linkOk &&
+                       (((lastTlm.flags & TLM_FLAG_FENCE_BREACH) != 0) || (lastHome.fence_breach != 0)));
+  errLed.setPersistent(ERR_LOW_BATTERY,
+                       boatRxEver && linkOk && (lastFs.last_fs_reason == FS_REASON_LOW_VBAT));
+  errLed.setPersistent(ERR_IDLE_FAILSAFE,
+                       boatRxEver && linkOk && (lastFs.last_fs_reason == FS_REASON_IDLE_5MIN));
+
+  // Group 2: Hardware & Init
+  errLed.setPersistent(ERR_WIFI_AP_FAIL, !wifiApOk);
+  errLed.setPersistent(ERR_COMPASS_FAIL,
+                       boatRxEver && linkOk && ((lastTlm.flags & TLM_FLAG_COMPASS_OK) == 0));
+  wl_status_t staSt = WiFi.status();
+  errLed.setPersistent(ERR_WIFI_STA_FAIL,
+                       (staSsid.length() > 0) &&
+                       (staSt == WL_CONNECT_FAILED || staSt == WL_NO_SSID_AVAIL));
+  errLed.setPersistent(ERR_LORA_HW_FAIL,
+                       (activeLink == SWAMN_LINK_LORA) && !swamnE220HwOk());
+  errLed.setPersistent(ERR_ESPNOW_INIT,
+                       (activeLink == SWAMN_LINK_ESPNOW) && !espNowRadioReady);
+
+  // Group 3: Radio & Link
+  errLed.setPersistent(ERR_LINK_LOST, boatRxEver && !linkOk);
+
+  // Group 4: Navigation & GNSS
+  errLed.setPersistent(ERR_GPS_FIX_LOST,
+                       boatRxEver && linkOk && (lastFs.last_fs_reason == FS_REASON_GPS_LOSS));
+}
+
+void updateRemoteStatusLed(uint32_t now) {
+  static bool prevOverride = false;
+  SwamnLedOutput errOut = errLed.update(now);
+  if (errOut.overrideActive) {
+    swamnApplyMonoErrorLed(STATUS_LED_PIN, true, errOut.monoOn);
+    prevOverride = true;
+    return;
+  }
+  bool forceRefresh = false;
+  if (prevOverride) {
+    prevOverride = false;
+    forceRefresh = true;
+  }
+
+  // Normal Status LED: fast blink when boat link active, slow blink when waiting
+  bool linkOk = boatRxEver && ((uint32_t)(now - lastBoatRxMs) < LINK_TIMEOUT_MS);
+  uint32_t blinkMs = linkOk ? 250 : 800;
+  if (forceRefresh || (now - lastLedMs >= blinkMs)) {
+    lastLedMs = now;
+    ledState = forceRefresh ? true : !ledState;
+    digitalWrite(STATUS_LED_PIN, ledState ? HIGH : LOW);
+  }
 }
 
 void loop() {
@@ -1574,15 +2259,69 @@ void loop() {
   wsServer.loop();
   pollRadioRx();
 
+  bool staNow = (WiFi.status() == WL_CONNECTED);
+  if (staNow && !staPrevConnected) {
+    staPrevConnected = true;
+    if (!mdnsStarted) {
+      mdnsStarted = MDNS.begin("swamn");
+    }
+    Serial.printf("[STA] Connected! Open http://%s or http://swamn.local\n",
+                  WiFi.localIP().toString().c_str());
+    broadcastTelemetry();
+  } else if (!staNow && staPrevConnected) {
+    staPrevConnected = false;
+    broadcastTelemetry();
+  }
+
   if (needInitialSync && !relInFlight && relHead == relTail) {
     needInitialSync = false;
+    lastInitialSyncMs = now;
     enqueueModeCmd(MODE_CMD_REQ_INFO, 0.0, 0.0, 0, 0, false);
   }
 
   serviceReliableQueue();
 
-  // 3. Periodic heartbeat keeps Boat's 60s link-lost RTH watchdog alive
-  if (!relInFlight && relHead == relTail && (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS)) {
+  if (pendingZeroDrive) {
+    if (loraQuietForTx(now, 30UL, 60UL)) {
+      DrivePayload d = {0, 0, 0};
+      if (sendPacketImmediate(PKT_DRIVE, &d, sizeof(d))) {
+        lastDriveActive        = false;
+        pendingZeroDrive       = false;
+        pendingZeroConfirmLeft = 2;
+        zeroConfirmAtMs        = millis() + 120UL;
+        lastDriveSentMs        = millis();
+      }
+    }
+  } else if (pendingZeroConfirmLeft > 0 && (int32_t)(now - zeroConfirmAtMs) >= 0) {
+    if (lastDriveActive) {
+      pendingZeroConfirmLeft = 0;
+    } else if (loraQuietForTx(now, 30UL, 60UL)) {
+      DrivePayload d = {0, 0, 0};
+      if (sendPacketImmediate(PKT_DRIVE, &d, sizeof(d))) {
+        pendingZeroConfirmLeft--;
+        zeroConfirmAtMs = millis() + 120UL;
+        lastDriveSentMs = millis();
+      }
+    }
+  }
+
+  if (pendingLinkTarget != 0 && ((!relInFlight && relHead == relTail) || (now - pendingLinkStartMs) > 3000UL)) {
+    if ((now - pendingLinkStartMs) > 3000UL) {
+      errLed.triggerTransient(ERR_REL_CMD_TIMEOUT, now);
+      if (relInFlight && relCur.type == PKT_LINK_CFG) {
+        relInFlight = false;
+      }
+    }
+    pendingLinkTarget = 0;
+    broadcastTelemetry();
+  }
+
+  // 3. Periodic heartbeat keeps Boat's link-lost watchdog alive without colliding on half-duplex LoRa
+  uint32_t hbInterval = (activeLink == SWAMN_LINK_LORA) ? 1500UL : HEARTBEAT_INTERVAL_MS;
+  bool     loraQuiet  = (activeLink != SWAMN_LINK_LORA) ||
+                        (loraQuietForTx(now, 60UL, 90UL) &&
+                         (now - lastDriveSentMs >= 160UL));
+  if (loraQuiet && !relInFlight && relHead == relTail && (now - lastHeartbeatMs >= hbInterval)) {
     lastHeartbeatMs = now;
     HeartbeatPayload hb = {0};
     sendPacketImmediate(PKT_HEARTBEAT, &hb, sizeof(hb));
@@ -1594,12 +2333,7 @@ void loop() {
     broadcastTelemetry();
   }
 
-  // 5. Status LED: fast blink when boat link active, slow blink when waiting
-  bool linkOk = boatRxEver && ((now - lastBoatRxMs) < LINK_TIMEOUT_MS);
-  uint32_t blinkMs = linkOk ? 250 : 800;
-  if (now - lastLedMs >= blinkMs) {
-    lastLedMs = now;
-    ledState = !ledState;
-    digitalWrite(STATUS_LED_PIN, ledState ? HIGH : LOW);
-  }
+  // 5. Update Error LED Scheduler & Status LED (with immediate restore on error clear)
+  updateRemoteErrorStates(now);
+  updateRemoteStatusLed(now);
 }

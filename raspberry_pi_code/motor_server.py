@@ -638,11 +638,20 @@ def _extract_valid_gps(gps: dict | None) -> tuple[bool, float, float, float]:
             return False, 0.0, 0.0, 0.0
         if hdop is not None and float(hdop) > 2.5:
             return False, 0.0, 0.0, 0.0
-        hdg = gps.get('fused_heading_deg', gps.get('heading_deg', gps.get('heading', gps.get('track', 0.0))))
-        hdg_f = float(hdg if hdg is not None else 0.0)
-        if not math.isfinite(hdg_f):
-            hdg_f = 0.0
-        return True, lat, lon, hdg_f % 360.0
+        hdg = None
+        for key in ('fused_heading_deg', 'heading_deg', 'heading', 'track', 'gps_course_deg'):
+            val = gps.get(key)
+            if val is not None:
+                try:
+                    val_f = float(val)
+                    if math.isfinite(val_f):
+                        hdg = val_f
+                        break
+                except (TypeError, ValueError):
+                    continue
+        if hdg is None:
+            hdg = 0.0
+        return True, lat, lon, hdg % 360.0
     except (TypeError, ValueError):
         return False, 0.0, 0.0, 0.0
 
@@ -741,7 +750,7 @@ def watchdog_thread() -> None:
                 _telemetry.log('watchdog', 0, 0, 'auto-stop')
             _zero_targets_internal()
 
-        # 2. Existing 60 s link-lost failsafe
+        # 2. Existing 60 s link-lost failsafe (skip during active Patrol so out-of-range missions complete)
         if (
             link_rth_s > 0
             and client_seen
@@ -749,6 +758,7 @@ def watchdog_thread() -> None:
             and home_set
             and not estop_latched
             and not rth_active
+            and not patrol_active
         ):
             already_home = False
             if home_lat is not None and home_lon is not None:
@@ -763,13 +773,16 @@ def watchdog_thread() -> None:
                 start_rth()
             continue
 
-        # 3. 5-Minute User-Command-Idle Auto-RTH failsafe (distance > 5m)
+        # 3. 5-Minute User-Command-Idle Auto-RTH failsafe (manual/idle only, distance > 5m)
         if (
             idle_rth_s > 0
             and elapsed_user >= idle_rth_s
             and home_set
             and not estop_latched
             and not rth_active
+            and not loiter_active
+            and not patrol_active
+            and extra_mode == 'none'
             and (now - last_idle_gps_chk) >= 2.0
         ):
             last_idle_gps_chk = now
@@ -800,6 +813,42 @@ def _cancel_all_modes_locked() -> None:
         cancel_loiter()
         cancel_patrol()
         cancel_extra_mode()
+
+
+def _compute_differential_drive(
+    err: float,
+    base_speed: float,
+    dt: float,
+    pid,
+    kp: float,
+    ki: float,
+    integral_error: float,
+    int_limit: float,
+) -> tuple[float, float, float]:
+    """Compute (left, right, integral_error) for differential steering.
+
+    When moving forward (base_speed > 0.5) and heading error exceeds 75 deg,
+    resets the PID and pivots in place instead of driving away in a wide arc.
+    """
+    if base_speed > 0.5 and abs(err) > 75.0:
+        if pid is not None:
+            pid.reset()
+        spin = min(float(base_speed), 50.0)
+        spin = spin if err > 0.0 else -spin
+        return spin, -spin, 0.0
+
+    if pid is not None:
+        correction = pid.compute(err, dt)
+    else:
+        integral_error = max(-int_limit, min(int_limit, integral_error + err * dt))
+        correction = (kp * err) + (ki * integral_error)
+
+    if base_speed <= 0.0:
+        correction = max(-45.0, min(45.0, correction))
+
+    left = max(-100.0, min(100.0, base_speed + correction))
+    right = max(-100.0, min(100.0, base_speed - correction))
+    return left, right, integral_error
 
 
 def rth_task(cancel_ev: threading.Event | None = None) -> None:
@@ -871,16 +920,10 @@ def rth_task(cancel_ev: threading.Event | None = None) -> None:
                 else:
                     base_speed = 20
 
-                # PID or fallback PI correction
-                if _pid is not None:
-                    correction = _pid.compute(err, dt)
-                else:
-                    integral_error += err * dt
-                    integral_error  = max(-500.0, min(500.0, integral_error))
-                    correction      = (KP * err) + (KI * integral_error)
-
-                left  = max(-100.0, min(100.0, base_speed + correction))
-                right = max(-100.0, min(100.0, base_speed - correction))
+                # PID or fallback PI correction (with >75 deg pivot-in-place)
+                left, right, integral_error = _compute_differential_drive(
+                    err, base_speed, dt, _pid, KP, KI, integral_error, 500.0
+                )
 
                 # Set slew targets directly (avoids resetting watchdog timer
                 # via set_motors() which touches last_command_time)
@@ -1099,15 +1142,9 @@ def loiter_task(cancel_ev: threading.Event | None = None) -> None:
                     # Speed scales with drift: max 40% at 10 m, min 15% within radius+1m
                     base_speed = max(15.0, min(40.0, drift * 4.0))
 
-                    if _pid:
-                        correction = _pid.compute(err, dt)
-                    else:
-                        integral_error += err * dt
-                        integral_error  = max(-300.0, min(300.0, integral_error))
-                        correction      = 0.8 * err + 0.003 * integral_error
-
-                    left  = max(-100.0, min(100.0, base_speed + correction))
-                    right = max(-100.0, min(100.0, base_speed - correction))
+                    left, right, integral_error = _compute_differential_drive(
+                        err, base_speed, dt, _pid, 0.8, 0.003, integral_error, 300.0
+                    )
 
                     with state_lock:
                         if cancel_ev.is_set() or loiter_thread is not my_thread:
@@ -1357,15 +1394,9 @@ def patrol_task(cancel_ev: threading.Event | None = None) -> None:
 
                 base_speed = patrol_speed if dist > 10 else min(patrol_speed, max(15.0, patrol_speed * 0.5))
 
-                if _pid:
-                    correction = _pid.compute(err, dt)
-                else:
-                    integral_error += err * dt
-                    integral_error  = max(-400.0, min(400.0, integral_error))
-                    correction      = 1.0 * err + 0.005 * integral_error
-
-                left  = max(-100.0, min(100.0, base_speed + correction))
-                right = max(-100.0, min(100.0, base_speed - correction))
+                left, right, integral_error = _compute_differential_drive(
+                    err, base_speed, dt, _pid, 1.0, 0.005, integral_error, 400.0
+                )
 
                 with state_lock:
                     if cancel_ev.is_set() or patrol_thread is not my_thread:
@@ -1544,16 +1575,9 @@ def extra_task(cancel_ev: threading.Event | None = None) -> None:
                     if mode == 'hdg_hold' and speed <= 0.0 and abs(err) < 4.0:
                         left, right = 0.0, 0.0
                     else:
-                        if _pid:
-                            correction = _pid.compute(err, dt)
-                        else:
-                            integral_error += err * dt
-                            integral_error  = max(-400.0, min(400.0, integral_error))
-                            correction      = 1.0 * err + 0.005 * integral_error
-                        if speed <= 0.0:
-                            correction = max(-45.0, min(45.0, correction))
-                        left  = max(-100.0, min(100.0, speed + correction))
-                        right = max(-100.0, min(100.0, speed - correction))
+                        left, right, integral_error = _compute_differential_drive(
+                            err, speed, dt, _pid, 1.0, 0.005, integral_error, 400.0
+                        )
 
                     with state_lock:
                         if cancel_ev.is_set() or extra_thread is not my_thread:
@@ -1585,15 +1609,9 @@ def extra_task(cancel_ev: threading.Event | None = None) -> None:
                         target_bearing = (b_from_center - 90.0 - alpha_deg) % 360.0
 
                     err = signed_angle_error(target_bearing, cur_hdg)
-                    if _pid:
-                        correction = _pid.compute(err, dt)
-                    else:
-                        integral_error += err * dt
-                        integral_error  = max(-400.0, min(400.0, integral_error))
-                        correction      = 1.0 * err + 0.005 * integral_error
-
-                    left  = max(-100.0, min(100.0, speed + correction))
-                    right = max(-100.0, min(100.0, speed - correction))
+                    left, right, integral_error = _compute_differential_drive(
+                        err, speed, dt, _pid, 1.0, 0.005, integral_error, 400.0
+                    )
                     with state_lock:
                         if cancel_ev.is_set() or extra_thread is not my_thread:
                             break

@@ -50,7 +50,7 @@ struct CompassCalibration {
   float scaleY        = 1.0f;
   float declination   = DEFAULT_MAG_DECL_DEG;
   float headingOffset = 0.0f;
-  bool  invert        = false;
+  bool  invert        = true;
 };
 
 class SwamnSensors {
@@ -145,9 +145,14 @@ public:
   }
 
   bool alignBowToTarget(float targetDeg) {
-    if (!compassOk) return false;
+    if (!compassOk) {
+      pollCompass();
+      if (!compassOk) return false;
+    }
     float tgt = fmodf(fmodf(targetDeg, 360.0f) + 360.0f, 360.0f);
-    float baseHdg = fmodf(magHeadingDeg - cal.headingOffset + 720.0f, 360.0f);
+    float curHdg = (hdgHistCount > 0) ? magHeadingDeg
+                 : ((rawX != 0 || rawY != 0) ? computeMagHeading(rawX, rawY) : magHeadingDeg);
+    float baseHdg = fmodf(curHdg - cal.headingOffset + 720.0f, 360.0f);
     float newOff  = fmodf(tgt - baseHdg + 540.0f, 360.0f) - 180.0f;
     cal.headingOffset = roundf(newOff * 100.0f) * 0.01f;
     saveCompassCal();
@@ -191,7 +196,7 @@ public:
     cal.scaleX        = 1.0f;
     cal.scaleY        = 1.0f;
     cal.headingOffset = 0.0f;
-    cal.invert        = false;
+    cal.invert        = true;
     cal.declination   = DEFAULT_MAG_DECL_DEG;
     saveCompassCal();
     clearHeadingBuf();
@@ -271,7 +276,7 @@ private:
       cal.scaleY        = p.getFloat("sy", 1.0f);
       cal.declination   = p.getFloat("dec", DEFAULT_MAG_DECL_DEG);
       cal.headingOffset = p.getFloat("hoff", 0.0f);
-      cal.invert        = p.getBool("inv", false);
+      cal.invert        = p.getBool("inv", true);
       p.end();
       Serial.printf("[CAL] Loaded NVS: ox=%.1f oy=%.1f bow=%.2f inv=%d\n",
                     cal.offsetX, cal.offsetY, cal.headingOffset, cal.invert ? 1 : 0);
@@ -290,6 +295,14 @@ private:
       p.putBool("inv",   cal.invert);
       p.end();
     }
+  }
+
+  float computeMagHeading(int16_t x, int16_t y) const {
+    float cx  = ((float)x - cal.offsetX) * cal.scaleX;
+    float cy  = ((float)y - cal.offsetY) * cal.scaleY;
+    float deg = atan2f(cy, cx) * (float)(180.0 / M_PI);
+    if (cal.invert) deg = -deg;
+    return fmodf(deg + cal.declination + cal.headingOffset + 720.0f, 360.0f);
   }
 
   // ── QMC5883L I2C Compass ─────────────────────────────────────────
@@ -349,11 +362,7 @@ private:
       calSamples++;
     }
 
-    float cx  = ((float)x - cal.offsetX) * cal.scaleX;
-    float cy  = ((float)y - cal.offsetY) * cal.scaleY;
-    float deg = atan2f(cy, cx) * (float)(180.0 / M_PI);
-    if (cal.invert) deg = -deg;
-    deg = fmodf(deg + cal.declination + cal.headingOffset + 720.0f, 360.0f);
+    float deg = computeMagHeading(x, y);
     pushHeadingSample(deg);
   }
 

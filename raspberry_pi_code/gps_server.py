@@ -93,7 +93,7 @@ _compass_calib = {
     'scale_z': 1.0,
     'declination': MAG_DECLINATION,
     'heading_offset': 0.0,
-    'invert': False,
+    'invert': True,
 }
 _calib_routine = {
     'active': False,
@@ -1209,7 +1209,7 @@ def api_compass_calibrate():
             _compass_calib['scale_x']        = 1.0
             _compass_calib['scale_y']        = 1.0
             _compass_calib['heading_offset'] = 0.0
-            _compass_calib['invert']         = False
+            _compass_calib['invert']         = True
             save_compass_calibration()
             calib_snap = dict(_compass_calib)
 

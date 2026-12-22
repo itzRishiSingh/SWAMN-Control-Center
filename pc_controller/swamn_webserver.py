@@ -969,6 +969,15 @@ def api_loiter_cancel():
     return _proxy_board("motor", "/loiter/cancel", method="GET", timeout=3.0)
 
 
+@app.route("/api/link", methods=["GET", "POST"])
+def api_link():
+    q, j = _req_payload()
+    merged = {}
+    merged.update(_to_query_dict(j))
+    merged.update(q)
+    return _proxy_board("motor", "/api/link", method="GET", params=merged or None, timeout=3.5)
+
+
 @app.route("/api/telemetry", methods=["GET"])
 def api_telemetry():
     return _proxy_board(
@@ -1837,6 +1846,9 @@ input[type=range]{accent-color:var(--accent);width:100%;cursor:pointer}
   </div>
 
   <div class="hdr-right">
+    <button id="hdr-link-pill" class="hud-pill" onclick="switchPage('settings')" title="Active Radio Link (click to switch LoRa / ESP-NOW)">
+      📡 <span id="hdr-link-val">--</span>
+    </button>
     <button id="hdr-idle-pill" class="hud-pill" onclick="pingIdleFailsafe()" title="Click to reset 5-minute Idle Auto-RTH timer">
       ⏱ IDLE <span id="hdr-idle-val">05:00</span>
     </button>
@@ -2451,6 +2463,22 @@ CAM:    /stream  /capture  /detect  /status  /flash?state=on|off</div>
       </div>
 
       <div class="card">
+        <div class="ct"><span>📡 Radio Link (LoRa &harr; ESP-NOW)</span></div>
+        <div style="font-size:12px;margin-bottom:8px">Active Link: <b id="s-link-lbl" style="color:var(--accent2)">Unknown</b></div>
+        <div class="btn-row" style="margin-bottom:8px">
+          <button class="btn btn-p" onclick="switchRadioLink('lora', false)">Switch Both &rarr; LoRa</button>
+          <button class="btn btn-ok" onclick="switchRadioLink('espnow', false)">Switch Both &rarr; ESP-NOW</button>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-sm" onclick="switchRadioLink('lora', true)">Remote Only &rarr; LoRa</button>
+          <button class="btn btn-sm" onclick="switchRadioLink('espnow', true)">Remote Only &rarr; ESP-NOW</button>
+        </div>
+        <div id="s-link-msg" style="font-size:11px;color:var(--dim);margin-top:8px">
+          Switch Both commands Boat over the active link first, then Shore Remote. Use Remote Only if out of sync.
+        </div>
+      </div>
+
+      <div class="card">
         <div class="ct"><span>📱 Remote Browser Access</span></div>
         <div style="font-size:11px;color:var(--dim);line-height:1.8">
           Open this URL on any phone/tablet on the same Wi-Fi:<br>
@@ -3025,6 +3053,13 @@ setInterval(() => {
 
 function applyMotorState(m) {
   if (!m || typeof m !== 'object') return;
+  if (m.link !== undefined) {
+    const lv = String(m.link || '--').toUpperCase();
+    const hp = document.getElementById('hdr-link-val');
+    if (hp) hp.textContent = lv;
+    const sl = document.getElementById('s-link-lbl');
+    if (sl) sl.textContent = lv + (m.link_ok === false ? ' (waiting for boat)' : '');
+  }
   if (m.idle_rth_s !== undefined) live.idleRthS = Number(m.idle_rth_s);
   if (m.idle_rem_s !== undefined) live.idleRemS = Number(m.idle_rem_s);
   if (m.rth_active !== undefined) live.rthActive = !!m.rth_active;
@@ -3353,7 +3388,7 @@ async function calAlign() {
   const r = await GET(`/api/compass/calibrate?cmd=align&target=${encodeURIComponent(tgt)}`);
   document.getElementById('cal-result').textContent = JSON.stringify(r, null, 2);
   if (r.new_heading_deg != null) document.getElementById('cal-hdg').textContent = Math.round(r.new_heading_deg) + '°';
-  log(`🎯 Bow aligned to ${tgt}°`, r.status === 'ok' ? '#00E5A0' : '#EF4444');
+  log(`🎯 Bow aligned to ${tgt}°`, (r.status === 'ok' || r.ok === true) ? '#00E5A0' : '#EF4444');
 }
 async function calDeclination() {
   const deg = Number(document.getElementById('cal-dec-deg').value || 0);
@@ -3404,6 +3439,25 @@ async function refreshStatus() {
   applyStatus(r);
   const raw = document.getElementById('board-raw');
   if (raw) raw.textContent = JSON.stringify(r, null, 2);
+}
+
+async function switchRadioLink(mode, localOnly) {
+  const label = mode === 'lora' ? 'LoRa' : 'ESP-NOW';
+  const msgEl = document.getElementById('s-link-msg');
+  if (msgEl) msgEl.textContent = localOnly ? `Switching Shore Remote to ${label}...` : `Commanding Boat & Shore Remote -> ${label}...`;
+  try {
+    const r = await GET(`/api/link?mode=${encodeURIComponent(mode)}&local_only=${localOnly ? 1 : 0}`);
+    if (r && r.ok) {
+      if (msgEl) msgEl.textContent = r.status === 'switched_local'
+        ? `Shore Remote switched to ${label}.`
+        : (r.status === 'already_active' ? `Already on ${label}.` : `Command sent to Boat -> ${label} (waiting ACK)...`);
+      setTimeout(refreshStatus, localOnly ? 700 : 1800);
+    } else {
+      if (msgEl) msgEl.textContent = `Switch failed: ${(r && r.error) || 'check Shore Remote connection'}`;
+    }
+  } catch (e) {
+    if (msgEl) msgEl.textContent = `Switch error: ${e}`;
+  }
 }
 
 async function refreshTelemetry() {

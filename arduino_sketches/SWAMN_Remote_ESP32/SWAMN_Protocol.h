@@ -36,6 +36,7 @@ enum SwamnPktType : uint8_t {
   PKT_COMPASS_CAL  = 0x05,
   PKT_HEARTBEAT    = 0x06,
   PKT_FAILSAFE_CFG = 0x07,
+  PKT_LINK_CFG     = 0x08,
 
   // Boat -> Shore responses & telemetry
   PKT_ACK           = 0x80,
@@ -136,6 +137,10 @@ struct CompassCalPayload {
 
 struct HeartbeatPayload {
   uint8_t flags;
+};
+
+struct LinkConfigPayload {
+  uint8_t link;      // SWAMN_LINK_LORA (1) or SWAMN_LINK_ESPNOW (2)
 };
 
 struct AckPayload {
@@ -322,14 +327,15 @@ struct SwamnFrameParser {
         return false;
       case 5: {
         buf[idx++] = b;
-        uint16_t calc = swamnCrc16(buf, 5 + payloadLen);
-        uint16_t got  = (uint16_t)buf[5 + payloadLen] | ((uint16_t)buf[6 + payloadLen] << 8);
+        uint8_t  len  = payloadLen;
+        uint16_t calc = swamnCrc16(buf, 5 + len);
+        uint16_t got  = (uint16_t)buf[5 + len] | ((uint16_t)buf[6 + len] << 8);
         reset();
         if (calc != got) return false;
         pktType    = buf[0];
         pktSession = buf[1];
         pktSeq     = (uint16_t)buf[2] | ((uint16_t)buf[3] << 8);
-        pktLen     = payloadLen;
+        pktLen     = len;
         if (pktLen > 0) memcpy(pktPayload, &buf[5], pktLen);
         return true;
       }
