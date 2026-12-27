@@ -14,7 +14,7 @@
 // Choose SWAMN_LINK_LORA   when EBYTE E220-900T22D UART modules are wired.
 // Choose SWAMN_LINK_ESPNOW for zero-hardware desk testing between 2 ESP32s!
 #ifndef SWAMN_ACTIVE_LINK
-#define SWAMN_ACTIVE_LINK       SWAMN_LINK_ESPNOW
+#define SWAMN_ACTIVE_LINK       SWAMN_LINK_LORA
 #endif
 
 // ESP-NOW RF channel (must match Shore ESP32 SoftAP channel)
@@ -32,9 +32,9 @@
 // Factory default: CH=23 (0x17 => 873.125 MHz), 2.4 kbps air rate, 22 dBm, Transparent mode.
 // Frequency formula: 850.125 + CH * 1 MHz (CH = 0..80). CH=16 -> 866.125 MHz (India 865-867 SRD).
 // Set E220_AUTO_CONFIG to 1 on BOTH Boat & Remote to write channel/rate/power at boot.
-#define E220_AUTO_CONFIG        0
-#define E220_CHANNEL            16    // 850.125 + 16 = 866.125 MHz
-#define E220_AIR_RATE_BITS      0x02  // 0x02=2.4k (default), 0x03=4.8k, 0x04=9.6k
+#define E220_AUTO_CONFIG        1
+#define E220_CHANNEL            18    // 850.125 + 18 = 868.125 MHz
+#define E220_AIR_RATE_BITS      0x05  // 0x02=2.4k (default), 0x03=4.8k, 0x04=9.6k, 0x05=19.2k
 #define E220_POWER_BITS         0x00  // 0x00=22dBm, 0x01=17dBm, 0x02=13dBm, 0x03=10dBm
 
 // ── HGLRC M100 PRO GPS + QMC5883L Compass ──────────────────────
@@ -66,7 +66,7 @@
 
 #define MOTOR_PWM_FREQ_HZ       20000
 #define MOTOR_PWM_RES_BITS      8
-#define MOTOR_SLEW_PCT_PER_SEC  150.0f
+#define MOTOR_SLEW_PCT_PER_SEC  500.0f
 
 // ── Battery Voltage Divider (Optional ADC1) ────────────────────
 // Wire e.g. 100k (VBAT->GPIO36) and 22k (GPIO36->GND) => factor ~ 5.545
@@ -79,10 +79,10 @@
 #define STATUS_LED_PIN          2
 
 // ── Safety & Autonomous Navigation Tuning ──────────────────────
-#define COMMAND_STOP_MS         4000UL   // Stop motors after 4s of lost manual link
+#define COMMAND_STOP_MS         1000UL   // Stop motors after 1s of lost manual link
 #define COMMAND_RTH_MS          60000UL  // Auto-trigger RTH after 60s silence if home set
 #define IDLE_RTH_MS             300000UL // Auto-trigger RTH after 5 min of no user command
-#define TELEMETRY_LORA_MS       950UL    // Telemetry period on 2.4k half-duplex LoRa
+#define TELEMETRY_LORA_MS       500UL    // Telemetry period on 19.2k half-duplex LoRa
 #define TELEMETRY_ESPNOW_MS     250UL    // Faster telemetry on ESP-NOW
 #define FAILSAFE_LORA_MS        2200UL   // Failsafe status period on LoRa
 #define FAILSAFE_ESPNOW_MS      600UL    // Failsafe status period on ESP-NOW

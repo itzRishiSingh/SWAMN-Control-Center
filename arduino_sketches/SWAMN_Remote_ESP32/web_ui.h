@@ -1,145 +1,581 @@
 #pragma once
 /*
-  web_ui.h — Responsive Phone-First & Desktop Offline Ground Station (PROGMEM)
+  web_ui.h — Warm Analog Hardware (Teenage Engineering / Braun) Ground Station
   =============================================================================
   Served directly from Flash on http://192.168.4.1/ (zero external assets required).
-  Supports real-time WebSocket (ws://192.168.4.1:81) with automatic HTTP fallback,
-  100% offline Vector Radar WP planning, 5-min Idle Auto-RTH telemetry & failsafe
-  shield, and mobile multi-guard touch-release protection.
+  - Dual themes: Matte Stone Cream ([data-theme="light"], default) &
+    TX-6 Charcoal Field Edition ([data-theme="dark"]).
+  - Tactile physical keycaps, recessed OLED/LCD phosphor telemetry strip,
+    interactive 31x7 LED dot-matrix canvas (~12fps, visibility/reduced-motion aware),
+    inset 6px hardware LEDs, mixing-console fader slider, perforated grille &
+    corner tick marks.
+  - Preserves 100% of WebSocket (ws://192.168.4.1:81), HTTP fallback,
+    offline Vector Radar WP planning, 5-min Idle Auto-RTH failsafe shield,
+    and mobile multi-guard touch-release protection.
 */
 
 #include <Arduino.h>
 
 static const char SWAMN_INDEX_HTML[] PROGMEM = R"SWAMN_HTML(<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no,viewport-fit=cover">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#030A16">
-<title>SWAMN Ground Station</title>
+<meta name="theme-color" id="meta-theme" content="#ECEAE4">
+<title>SWAMN · AL-01 Ground Station</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';">
 <script async src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" onload="window.onLeafletReady&&onLeafletReady()" onerror="this.onerror=null;var s=document.createElement('script');s.async=true;s.src='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js';s.onload=function(){window.onLeafletReady&&onLeafletReady();};s.onerror=function(){window.LEAFLET_FAILED=true;};document.head.appendChild(s);"></script>
 <style>
-:root{
-  --bg:#030A16;--bg2:#061224;--card:rgba(9,23,46,.90);--card-s:#0A182E;
-  --border:#153663;--border-hi:#1F5496;--cobalt:#003B8E;--azure:#007AD9;
-  --cyan:#14C8F7;--aqua:#2CE0FF;--ok:#10D9A0;--warn:#F59E0B;--bad:#EF4444;
-  --txt:#F0F8FF;--dim:#85A8D0;
+/* ── Color System: Matte Stone Cream (Default) ───────────────────── */
+:root, [data-theme="light"]{
+  --bg:#ECEAE4;--panel:#F4F2ED;--well:#DFDCD4;
+  --border:#C9C5BA;--border-hi:#A8A397;
+  --ink:#181816;--ink2:#58554E;--ink3:#858178;
+  --accent:#F2541B;--accent-hi:#FF652C;--accent-dn:#D94412;--accent-lip:#B53609;
+  --accent-soft:rgba(242,84,27,0.12);
+  --key:#F6F4EF;--key-hi:#FFFFFF;--key-lip:#B8B3A6;--key-spec:rgba(255,255,255,0.85);
+  --lcd:#1B1E1A;--lcd-b:#333731;--sage:#B7D3A8;--sage-dim:#6C7D63;
+  --sage-off:rgba(183,211,168,0.11);--sage-glow:0 0 6px rgba(183,211,168,0.45);
+  --led-g:#2E9B52;--led-a:#E08A0D;--led-r:#D63A2E;
+  --grain:rgba(0,0,0,0.018);--grille:rgba(24,24,22,0.14);
+  --shadow-panel:0 1px 0 rgba(255,255,255,0.65) inset,0 1px 3px rgba(24,24,22,0.06);
+  --well-inset:inset 0 1px 3px rgba(24,24,22,0.12);
+  --lcd-inset:inset 0 2px 6px rgba(0,0,0,0.48);
+  --ok-txt:#1D6F39;--warn-txt:#9A5D06;--bad-txt:#A6241B;
+  --ok-bg:rgba(46,155,82,0.14);--warn-bg:rgba(224,138,13,0.16);--bad-bg:rgba(214,58,46,0.14);
+  --r-bg1:#1E221D;--r-bg2:#151814;
+  --font-ui:'Space Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+  --font-mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --spring:cubic-bezier(0.22,1.28,0.36,1);
 }
+/* ── Color System: TX-6 Charcoal Field Edition (Dark) ────────────── */
+[data-theme="dark"]{
+  --bg:#1C1C1A;--panel:#242421;--well:#141412;
+  --border:#383833;--border-hi:#505049;
+  --ink:#F2F0EA;--ink2:#ABA89E;--ink3:#79766D;
+  --accent:#F2541B;--accent-hi:#FF652C;--accent-dn:#D94412;--accent-lip:#8E2806;
+  --accent-soft:rgba(242,84,27,0.16);
+  --key:#2C2C28;--key-hi:#363631;--key-lip:#0F0F0D;--key-spec:rgba(255,255,255,0.09);
+  --lcd:#0F120E;--lcd-b:#2D322B;--sage:#B7D3A8;--sage-dim:#6C7D63;
+  --sage-off:rgba(183,211,168,0.11);--sage-glow:0 0 7px rgba(183,211,168,0.52);
+  --led-g:#36B863;--led-a:#F09A19;--led-r:#E6493C;
+  --grain:rgba(255,255,255,0.022);--grille:rgba(242,240,234,0.12);
+  --shadow-panel:0 1px 0 rgba(255,255,255,0.05) inset,0 2px 6px rgba(0,0,0,0.32);
+  --well-inset:inset 0 1px 4px rgba(0,0,0,0.5);
+  --lcd-inset:inset 0 2px 8px rgba(0,0,0,0.75);
+  --ok-txt:#6CD98E;--warn-txt:#F4B64D;--bad-txt:#F27E74;
+  --ok-bg:rgba(46,155,82,0.20);--warn-bg:rgba(224,138,13,0.20);--bad-bg:rgba(214,58,46,0.22);
+  --r-bg1:#121611;--r-bg2:#0B0E0A;
+}
+
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none;}
 input,select,textarea{user-select:text;-webkit-user-select:text;}
-html,body{background:radial-gradient(circle at 50% 0%,#081B38 0%,var(--bg) 70%);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;width:100%;height:100%;height:100dvh;overflow:hidden;touch-action:manipulation;display:flex;flex-direction:column;}
-header{background:rgba(5,14,30,.96);border-bottom:1px solid var(--border);padding:4px 8px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-shrink:0;box-shadow:0 2px 16px rgba(0,0,0,.45);}
+html,body{
+  background-color:var(--bg);
+  background-image:radial-gradient(var(--grain) 1px,transparent 1px);
+  background-size:4px 4px;
+  color:var(--ink);
+  font-family:var(--font-ui);
+  width:100%;height:100%;height:100dvh;
+  overflow:hidden;touch-action:manipulation;
+  display:flex;flex-direction:column;
+  letter-spacing:-0.01em;
+}
+
+/* ── Shared Hardware Micro-Labels & Textures ─────────────────────── */
+.mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums;}
+.mod-hd{
+  display:flex;align-items:center;justify-content:space-between;gap:4px;
+  font-family:var(--font-mono);font-size:9px;font-weight:700;
+  letter-spacing:0.12em;text-transform:uppercase;color:var(--ink3);
+  padding-bottom:4px;border-bottom:1px solid var(--border);
+  flex-shrink:0;
+}
+.mod-hd .num{color:var(--accent);font-weight:700;}
+.grille{
+  height:10px;width:100%;flex-shrink:0;border-radius:3px;
+  background-image:radial-gradient(var(--grille) 1px,transparent 1.1px);
+  background-size:5px 5px;
+  background-position:1px 1px;
+  opacity:0.9;
+}
+
+/* ── Top Titlebar / Header ───────────────────────────────────────── */
+header{
+  background:var(--panel);
+  border-bottom:1px solid var(--border-hi);
+  padding:5px 8px;
+  display:flex;align-items:center;justify-content:space-between;gap:6px;
+  flex-shrink:0;
+  box-shadow:0 1px 0 rgba(255,255,255,0.08) inset,0 2px 6px rgba(0,0,0,0.06);
+  z-index:20;
+}
 .brand{display:flex;align-items:center;gap:6px;min-width:0;}
-.logo-mark{width:26px;height:26px;flex-shrink:0;filter:drop-shadow(0 0 6px rgba(20,200,247,.35));}
-.logo-word{height:15px;width:auto;flex-shrink:0;}
-.badge{font-size:9px;padding:2px 6px;border-radius:4px;background:rgba(20,200,247,.14);color:var(--aqua);font-weight:800;border:1px solid rgba(20,200,247,.35);letter-spacing:.5px;}
-.btn-xs{background:rgba(10,24,46,.95);border:1px solid var(--border-hi);color:#CBE5FF;font-size:10px;font-weight:700;padding:4px 7px;border-radius:5px;cursor:pointer;}
-.btn-xs.act{border-color:var(--cyan);color:var(--aqua);}
-.sw-grp{display:flex;background:#040D1C;border:1px solid var(--border);border-radius:7px;padding:2px;gap:2px;}
-.sw{background:transparent;border:none;color:var(--dim);font-size:10px;font-weight:800;padding:4px 8px;border-radius:5px;cursor:pointer;white-space:nowrap;}
-.sw.active{background:linear-gradient(135deg,var(--cobalt),var(--azure));color:#fff;box-shadow:0 0 10px rgba(0,122,217,.45);}
+.logo-mark{width:22px;height:22px;flex-shrink:0;color:var(--ink);}
+.brand-txt{display:flex;flex-direction:column;line-height:1;}
+.brand-name{font-weight:700;font-size:13px;letter-spacing:0.06em;color:var(--ink);}
+.brand-unit{font-family:var(--font-mono);font-size:7.5px;font-weight:600;letter-spacing:0.14em;color:var(--ink3);margin-top:2px;}
+
+/* ── Physical Keycap Button Base ─────────────────────────────────── */
+.keycap, .btn-xs, .spdb, .qb, .nb, .fab, .btn-dp{
+  background:var(--key);
+  border:1px solid var(--border-hi);
+  color:var(--ink);
+  box-shadow:inset 0 1px 0 var(--key-spec),0 2px 0 var(--key-lip);
+  transition:transform 0.07s ease,box-shadow 0.07s ease,background-color 0.08s ease,border-color 0.08s ease;
+  cursor:pointer;
+}
+.keycap:hover, .btn-xs:hover, .spdb:hover, .qb:hover, .nb:hover, .fab:hover, .btn-dp:hover{
+  background:var(--key-hi);
+}
+.keycap:active, .btn-xs:active, .spdb:active, .qb:active, .nb:active, .fab:active, .btn-dp:active, .btn-dp.pressed{
+  transform:translateY(2px);
+  box-shadow:inset 0 1px 0 var(--key-spec),0 0 0 var(--key-lip);
+}
+
+.badge{
+  font-family:var(--font-mono);font-size:8.5px;font-weight:700;
+  letter-spacing:0.1em;text-transform:uppercase;
+  padding:3px 6px;border-radius:4px;
+  background:var(--accent-soft);color:var(--accent);
+  border:1px solid rgba(242,84,27,0.45);
+  box-shadow:0 1px 0 rgba(242,84,27,0.18);
+  cursor:pointer;white-space:nowrap;
+}
+.badge:active{transform:translateY(1px);}
+.btn-xs{
+  font-family:var(--font-mono);font-size:9px;font-weight:700;
+  letter-spacing:0.08em;text-transform:uppercase;
+  padding:3px 7px;border-radius:4px;
+}
+.btn-xs.act{border-color:var(--accent);color:var(--accent);}
+.btn-theme{min-width:28px;text-align:center;font-size:11px;padding:2px 6px;line-height:1.25;}
+
+/* ── Segmented Tab Switch with Sliding Mechanical Indicator ──────── */
+.sw-grp{
+  position:relative;display:grid;grid-template-columns:repeat(3,1fr);
+  background:var(--well);border:1px solid var(--border);
+  border-radius:6px;padding:2px;gap:2px;
+  box-shadow:var(--well-inset);
+}
+.sw-ind{
+  position:absolute;top:2px;left:2px;bottom:2px;width:calc((100% - 4px)/3);
+  border-radius:4px;background:var(--key-hi);
+  border:1px solid var(--border-hi);
+  box-shadow:inset 0 1px 0 var(--key-spec),0 1px 2px rgba(0,0,0,0.14);
+  transition:transform 0.24s var(--spring);
+  pointer-events:none;z-index:0;
+}
+.sw{
+  position:relative;z-index:1;background:transparent;border:none;
+  color:var(--ink2);font-family:var(--font-mono);font-size:9px;font-weight:700;
+  letter-spacing:0.1em;text-transform:uppercase;
+  padding:4px 8px;border-radius:4px;cursor:pointer;white-space:nowrap;
+  transition:color 0.14s ease;
+}
+.sw.active{color:var(--ink);}
+
+/* ── Status LED Pills (6px Inset Circular Lamps) ─────────────────── */
 .pills{display:flex;gap:4px;align-items:center;flex-wrap:wrap;}
-.pill{font-size:9px;font-weight:800;padding:2px 6px;border-radius:10px;background:#0C1D38;color:#6C8CB3;border:1px solid #1A3A68;white-space:nowrap;font-family:monospace;}
-.pill.on{background:rgba(16,217,160,.15);color:#34E8B6;border-color:rgba(16,217,160,.45);}
-.pill.info{background:rgba(20,200,247,.14);color:var(--aqua);border-color:rgba(20,200,247,.42);}
-.pill.warn{background:rgba(245,158,11,.18);color:#FBBF24;border-color:rgba(245,158,11,.55);}
-.pill.bad{background:rgba(239,68,68,.18);color:#FCA5A5;border-color:rgba(239,68,68,.55);}
-.pill.pulse{background:rgba(44,224,255,.22);color:#fff;border-color:var(--aqua);animation:swPulse 1.1s infinite;}
-@keyframes swPulse{0%,100%{box-shadow:0 0 0 0 rgba(44,224,255,.55);}50%{box-shadow:0 0 0 6px rgba(44,224,255,0);}}
+.pill{
+  display:inline-flex;align-items:center;gap:4px;
+  font-family:var(--font-mono);font-size:8.5px;font-weight:700;
+  letter-spacing:0.09em;text-transform:uppercase;
+  font-variant-numeric:tabular-nums;
+  padding:3px 6px;border-radius:4px;
+  background:var(--well);color:var(--ink3);
+  border:1px solid var(--border);
+  box-shadow:var(--well-inset);
+  white-space:nowrap;
+}
+.pill::before{
+  content:'';width:6px;height:6px;border-radius:50%;flex-shrink:0;
+  background:var(--border-hi);
+  box-shadow:inset 0 1px 1px rgba(0,0,0,0.35);
+  transition:background-color 0.18s ease,box-shadow 0.18s ease;
+}
+.pill.on{color:var(--ink);border-color:rgba(46,155,82,0.45);}
+.pill.on::before{background:var(--led-g);box-shadow:0 0 6px var(--led-g),inset 0 -1px 1px rgba(0,0,0,0.2);}
+.pill.info{color:var(--ink);border-color:var(--border-hi);}
+.pill.info::before{background:var(--accent);box-shadow:0 0 5px rgba(242,84,27,0.65);}
+.pill.warn{color:var(--warn-txt);border-color:rgba(224,138,13,0.55);background:var(--warn-bg);}
+.pill.warn::before{background:var(--led-a);box-shadow:0 0 6px var(--led-a);}
+.pill.bad{color:var(--bad-txt);border-color:rgba(214,58,46,0.55);background:var(--bad-bg);}
+.pill.bad::before{background:var(--led-r);box-shadow:0 0 6px var(--led-r);}
+.pill.pulse{color:#FFFBF7;background:var(--accent);border-color:var(--accent-lip);animation:ledPulse 1.05s infinite;}
+.pill.pulse::before{background:#FFFBF7;box-shadow:0 0 6px #fff;}
+@keyframes ledPulse{0%,100%{box-shadow:0 0 0 0 rgba(242,84,27,0.55);}50%{box-shadow:0 0 0 5px rgba(242,84,27,0);}}
 
+/* ── Main Shell Grid ─────────────────────────────────────────────── */
 .gs-body{flex:1;min-height:0;width:100%;}
-.panel-card{background:var(--card);border:1px solid var(--border);border-radius:9px;padding:7px;display:flex;flex-direction:column;justify-content:space-between;gap:5px;overflow:hidden;box-shadow:inset 0 1px 0 rgba(44,224,255,.06);}
-.sub-sw{display:grid;grid-template-columns:1fr 1fr;gap:4px;}
-.sub-b{background:#061224;border:1px solid var(--border);color:var(--dim);font-size:9px;font-weight:800;padding:5px;border-radius:5px;cursor:pointer;}
-.sub-b.active{background:linear-gradient(135deg,var(--cobalt),var(--azure));color:#fff;border-color:var(--cyan);}
-.joy-wrap{flex:1;display:flex;align-items:center;justify-content:center;min-height:110px;}
-.joy-base{width:126px;height:126px;border-radius:50%;background:radial-gradient(circle,#0F264A 0%,#061224 72%,#040B16 100%);border:2px solid var(--border-hi);position:relative;touch-action:none;box-shadow:inset 0 0 22px rgba(20,200,247,.12),0 0 14px rgba(0,59,142,.25);}
-.joy-base::before{content:'';position:absolute;inset:18px;border-radius:50%;border:1px dashed rgba(20,200,247,.22);pointer-events:none;}
-.joy-knob{width:46px;height:46px;border-radius:50%;background:radial-gradient(circle at 35% 30%,var(--aqua) 0%,var(--azure) 65%,var(--cobalt) 100%);border:2px solid #BAE6FD;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);box-shadow:0 0 16px rgba(44,224,255,.65);pointer-events:none;}
-.dpad-wrap{flex:1;display:none;flex-direction:column;align-items:center;justify-content:center;gap:4px;}
-.dpad-row{display:flex;gap:4px;}
-.btn-dp{width:48px;height:40px;border-radius:6px;background:#0C2040;border:1px solid var(--border-hi);color:var(--txt);font-size:12px;font-weight:800;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;touch-action:none;}
-.btn-dp span{font-size:8px;color:var(--dim);}
-.btn-dp.pressed,.btn-dp:active{background:var(--azure);border-color:var(--aqua);}
-.meters{display:grid;grid-template-columns:1fr 1fr;gap:4px;}
-.mbox{background:#040D1C;border:1px solid var(--border);border-radius:5px;padding:3px 6px;display:flex;justify-content:space-between;font-size:10px;color:var(--dim);}
-.mval{color:var(--aqua);font-weight:800;font-family:monospace;}
+.panel-card{
+  background:var(--panel);
+  border:1px solid var(--border);
+  border-radius:8px;
+  padding:8px;
+  display:flex;flex-direction:column;justify-content:space-between;gap:6px;
+  overflow:hidden;
+  box-shadow:var(--shadow-panel);
+}
 
-.vp-panel{position:relative;background:#030A16;border:1px solid var(--border);border-radius:9px;overflow:hidden;min-height:180px;display:flex;flex-direction:column;}
-.vp-stage{position:relative;flex:1;min-height:180px;}
-.vp-box{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;}
+/* ── Sub-Switch (Joystick / D-Pad) ───────────────────────────────── */
+.sub-sw{
+  position:relative;display:grid;grid-template-columns:1fr 1fr;
+  background:var(--well);border:1px solid var(--border);
+  border-radius:5px;padding:2px;gap:2px;
+  box-shadow:var(--well-inset);
+}
+.sub-ind{
+  position:absolute;top:2px;left:2px;bottom:2px;width:calc((100% - 4px)/2);
+  border-radius:3px;background:var(--key-hi);border:1px solid var(--border-hi);
+  box-shadow:inset 0 1px 0 var(--key-spec),0 1px 2px rgba(0,0,0,0.12);
+  transition:transform 0.22s var(--spring);pointer-events:none;z-index:0;
+}
+.sub-b{
+  position:relative;z-index:1;background:transparent;border:none;
+  color:var(--ink2);font-family:var(--font-mono);font-size:8.5px;font-weight:700;
+  letter-spacing:0.1em;text-transform:uppercase;
+  padding:5px 2px;border-radius:3px;cursor:pointer;
+}
+.sub-b.active{color:var(--ink);}
+
+/* ── Tactile Joystick Well ───────────────────────────────────────── */
+.joy-wrap{flex:1;display:flex;align-items:center;justify-content:center;min-height:112px;}
+.joy-base{
+  width:130px;height:130px;border-radius:50%;
+  background:var(--well);
+  border:1.5px solid var(--border-hi);
+  position:relative;touch-action:none;
+  box-shadow:var(--well-inset),0 1px 0 var(--key-spec);
+}
+.joy-base::before{
+  content:'';position:absolute;inset:12px;border-radius:50%;
+  border:1px dashed var(--border-hi);pointer-events:none;opacity:0.75;
+}
+.joy-base::after{
+  content:'+';position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  font-family:var(--font-mono);font-size:14px;color:var(--ink3);opacity:0.45;pointer-events:none;
+}
+.joy-knob{
+  width:46px;height:46px;border-radius:50%;
+  background:radial-gradient(circle at 35% 30%,var(--accent-hi) 0%,var(--accent) 68%,var(--accent-dn) 100%);
+  border:1.5px solid var(--accent-lip);
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  box-shadow:inset 0 2px 3px rgba(255,255,255,0.35),0 3px 0 var(--accent-lip),0 5px 10px rgba(0,0,0,0.28);
+  pointer-events:none;
+}
+.joy-knob::after{
+  content:'';position:absolute;inset:11px;border-radius:50%;
+  border:1px solid rgba(255,251,247,0.35);
+}
+
+/* ── Tactile Keycap D-Pad ────────────────────────────────────────── */
+.dpad-wrap{flex:1;display:none;flex-direction:column;align-items:center;justify-content:center;gap:5px;}
+.dpad-row{display:flex;gap:5px;}
+.btn-dp{
+  width:46px;height:40px;border-radius:6px;
+  font-family:var(--font-mono);font-size:12px;font-weight:700;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  touch-action:none;line-height:1.05;
+}
+.btn-dp span{font-size:7px;letter-spacing:0.1em;color:var(--ink3);margin-top:1px;}
+.btn-dp.pressed,.btn-dp:active{background:var(--accent);border-color:var(--accent-lip);color:#FFFBF7;}
+.btn-dp.pressed span,.btn-dp:active span{color:#FFFBF7;}
+.btn-dp.stop{background:var(--accent);border-color:var(--accent-lip);color:#FFFBF7;box-shadow:inset 0 1px 0 rgba(255,255,255,0.35),0 2px 0 var(--accent-lip);}
+.btn-dp.stop:hover{background:var(--accent-hi);}
+.btn-dp.stop:active{box-shadow:0 0 0 var(--accent-lip);}
+
+/* ── Recessed OLED/LCD Thruster Readout ──────────────────────────── */
+.lcd-strip{
+  background:var(--lcd);
+  border:1px solid var(--lcd-b);
+  border-radius:5px;
+  padding:5px 7px;
+  box-shadow:var(--lcd-inset);
+  position:relative;overflow:hidden;
+  background-image:
+    repeating-linear-gradient(0deg,rgba(0,0,0,0.16) 0px,rgba(0,0,0,0.16) 1px,transparent 1px,transparent 2px),
+    radial-gradient(rgba(183,211,168,0.06) 1px,transparent 1px);
+  background-size:100% 2px,3px 3px;
+}
+.meters{display:grid;grid-template-columns:1fr 1fr;gap:6px;}
+.mbox{display:flex;flex-direction:column;gap:2px;}
+.mbox-top{
+  display:flex;justify-content:space-between;align-items:baseline;
+  font-family:var(--font-mono);font-size:8px;letter-spacing:0.1em;color:var(--sage-dim);
+}
+.mval{
+  color:var(--sage);font-weight:700;font-size:11px;
+  font-family:var(--font-mono);font-variant-numeric:tabular-nums;
+  text-shadow:var(--sage-glow);
+}
+.mbar{height:3px;border-radius:1px;background:var(--sage-off);overflow:hidden;}
+.mbar-f{height:100%;width:0%;background:var(--sage);box-shadow:var(--sage-glow);transition:width 0.1s linear;}
+
+/* ── Center Work Bay with Corner Tick Marks ──────────────────────── */
+.vp-panel{
+  position:relative;background:var(--panel);
+  border:1px solid var(--border-hi);
+  border-radius:8px;overflow:hidden;
+  min-height:180px;display:flex;flex-direction:column;
+  box-shadow:var(--shadow-panel);
+}
+.vp-hd{padding:5px 8px;border-bottom:1px solid var(--border);background:var(--panel);}
+.vp-stage{position:relative;flex:1;min-height:180px;background:var(--lcd);}
+.ctick{position:absolute;width:10px;height:10px;pointer-events:none;z-index:540;border-color:var(--accent);border-style:solid;border-width:0;opacity:0.85;}
+.ctick.tl{top:3px;left:3px;border-top-width:1.5px;border-left-width:1.5px;}
+.ctick.tr{top:3px;right:3px;border-top-width:1.5px;border-right-width:1.5px;}
+.ctick.bl{bottom:3px;left:3px;border-bottom-width:1.5px;border-left-width:1.5px;}
+.ctick.br{bottom:3px;right:3px;border-bottom-width:1.5px;border-right-width:1.5px;}
+
+.vp-box{position:absolute;inset:0;width:100%;height:100%;}
 #radar-canvas,#leaflet-map{width:100%;height:100%;}
-#radar-canvas{display:block;background:radial-gradient(circle,#091D3A 0%,#030A16 88%);touch-action:none;}
-#leaflet-map{display:none;background:#030A16;}
-.hud-ov{position:absolute;top:6px;left:6px;display:flex;flex-wrap:wrap;gap:4px;z-index:500;pointer-events:none;max-width:calc(100% - 52px);}
-.htag{background:rgba(4,12,26,.86);border:1px solid rgba(20,200,247,.30);border-radius:5px;padding:3px 6px;display:flex;flex-direction:column;min-width:50px;backdrop-filter:blur(4px);}
-.hlbl{font-size:7px;font-weight:800;color:var(--dim);letter-spacing:.5px;}
-.hval{font-size:11px;font-weight:800;color:var(--txt);font-family:monospace;}
-.fabs{position:absolute;top:6px;right:6px;display:flex;flex-direction:column;gap:4px;z-index:500;}
-.fab{width:34px;height:34px;border-radius:7px;background:rgba(9,23,46,.92);border:1px solid var(--border-hi);color:#fff;font-size:13px;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,.4);}
-.fab.on{border-color:var(--aqua);background:linear-gradient(135deg,rgba(0,122,217,.65),rgba(20,200,247,.35));box-shadow:0 0 10px rgba(44,224,255,.4);}
+#radar-canvas{display:block;background:radial-gradient(circle,var(--r-bg1) 0%,var(--r-bg2) 92%);touch-action:none;}
+#leaflet-map{display:none;background:var(--well);}
 
-.fs-banner{flex-shrink:0;background:linear-gradient(90deg,rgba(245,158,11,.94),rgba(180,83,9,.94));color:#fff;border-bottom:1px solid #FDE68A;padding:5px 8px;display:none;align-items:center;justify-content:space-between;gap:6px;font-size:10px;font-weight:800;}
-.fs-banner.rth{background:linear-gradient(90deg,rgba(0,91,187,.95),rgba(20,168,240,.92));border-color:var(--aqua);}
-.fs-banner.crit{background:linear-gradient(90deg,rgba(220,38,38,.95),rgba(153,27,27,.95));border-color:#FCA5A5;}
+/* ── Recessed OLED/LCD HUD Telemetry Strip ───────────────────────── */
+.hud-ov{
+  position:absolute;top:8px;left:8px;z-index:500;pointer-events:none;
+  display:flex;flex-wrap:wrap;align-items:center;gap:0;
+  max-width:calc(100% - 54px);
+  background:rgba(20,24,19,0.92);
+  border:1px solid var(--lcd-b);
+  border-radius:5px;
+  box-shadow:var(--lcd-inset),0 2px 8px rgba(0,0,0,0.35);
+  background-image:
+    repeating-linear-gradient(0deg,rgba(0,0,0,0.18) 0px,rgba(0,0,0,0.18) 1px,transparent 1px,transparent 2px),
+    radial-gradient(rgba(183,211,168,0.065) 1px,transparent 1px);
+  background-size:100% 2px,3px 3px;
+  overflow:hidden;
+}
+.htag{
+  padding:3px 7px;display:flex;flex-direction:column;min-width:46px;
+  border-right:1px solid rgba(183,211,168,0.14);
+}
+.htag:last-of-type{border-right:none;}
+.hlbl{font-family:var(--font-mono);font-size:6.5px;font-weight:700;color:var(--sage-dim);letter-spacing:0.14em;text-transform:uppercase;}
+.hval{font-family:var(--font-mono);font-size:10.5px;font-weight:700;color:var(--sage);font-variant-numeric:tabular-nums;text-shadow:var(--sage-glow);white-space:nowrap;}
+.sig-meter{
+  display:flex;align-items:flex-end;gap:2px;height:14px;padding:0 7px;
+  border-left:1px solid rgba(183,211,168,0.14);
+}
+.sig-meter i{display:block;width:2.5px;background:var(--sage);border-radius:1px;box-shadow:var(--sage-glow);animation:sigBar 1.6s ease-in-out infinite;}
+.sig-meter i:nth-child(1){height:35%;animation-delay:0s;}
+.sig-meter i:nth-child(2){height:65%;animation-delay:0.25s;}
+.sig-meter i:nth-child(3){height:90%;animation-delay:0.5s;}
+.sig-meter i:nth-child(4){height:50%;animation-delay:0.75s;background:var(--accent);box-shadow:0 0 5px rgba(242,84,27,0.7);}
+@keyframes sigBar{0%,100%{transform:scaleY(0.55);opacity:0.7;}50%{transform:scaleY(1);opacity:1;}}
 
-.wp-quick{position:absolute;left:6px;right:6px;bottom:6px;z-index:520;background:rgba(6,17,36,.92);border:1px solid var(--cyan);border-radius:7px;padding:5px 7px;display:none;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap;backdrop-filter:blur(6px);}
-.wp-inspect{position:absolute;left:6px;bottom:48px;z-index:530;background:rgba(9,23,46,.95);border:1px solid var(--aqua);border-radius:7px;padding:6px 8px;display:none;flex-direction:column;gap:4px;min-width:210px;max-width:calc(100% - 12px);box-shadow:0 6px 20px rgba(0,0,0,.6);}
-.toast{position:absolute;left:50%;bottom:54px;transform:translateX(-50%);z-index:700;background:rgba(9,23,46,.95);border:1px solid var(--aqua);color:var(--txt);font-size:11px;font-weight:700;padding:6px 12px;border-radius:16px;display:none;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.6);pointer-events:none;}
+/* ── Viewport Keycap FABs ────────────────────────────────────────── */
+.fabs{position:absolute;top:8px;right:8px;display:flex;flex-direction:column;gap:5px;z-index:500;}
+.fab{
+  width:32px;height:32px;border-radius:6px;
+  font-family:var(--font-mono);font-size:12px;font-weight:700;
+  display:flex;align-items:center;justify-content:center;
+}
+.fab.on{background:var(--accent);border-color:var(--accent-lip);color:#FFFBF7;box-shadow:inset 0 1px 0 rgba(255,255,255,0.35),0 2px 0 var(--accent-lip);}
 
-.btn-em{background:linear-gradient(135deg,#DC2626,#991B1B);border:2px solid #FCA5A5;color:#fff;font-size:12px;font-weight:900;padding:10px 6px;border-radius:8px;cursor:pointer;letter-spacing:1px;box-shadow:0 0 14px rgba(239,68,68,.35);}
-.btn-em:active{transform:scale(.96);}
-.sbar{display:flex;flex-direction:column;gap:3px;}
-.stitle{font-size:8px;font-weight:800;color:var(--dim);display:flex;justify-content:space-between;}
+/* ── Failsafe Alert Strip ────────────────────────────────────────── */
+.fs-banner{
+  flex-shrink:0;background:var(--led-a);color:#181816;
+  border-bottom:1px solid rgba(0,0,0,0.22);
+  padding:5px 9px;display:none;align-items:center;justify-content:space-between;gap:6px;
+  font-family:var(--font-mono);font-size:9.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;
+}
+.fs-banner.rth{background:var(--accent);color:#FFFBF7;}
+.fs-banner.crit{background:var(--led-r);color:#FFFBF7;}
+
+/* ── Waypoint Quick Bar / Inspector / Toast ──────────────────────── */
+.wp-quick{
+  position:absolute;left:8px;right:8px;bottom:8px;z-index:520;
+  background:var(--panel);border:1px solid var(--accent);border-radius:6px;
+  padding:5px 8px;display:none;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;
+  box-shadow:0 4px 14px rgba(0,0,0,0.28);
+}
+.wp-inspect{
+  position:absolute;left:8px;bottom:52px;z-index:530;
+  background:var(--panel);border:1px solid var(--border-hi);border-radius:6px;
+  padding:7px 9px;display:none;flex-direction:column;gap:5px;
+  min-width:215px;max-width:calc(100% - 16px);
+  box-shadow:0 6px 20px rgba(0,0,0,0.32);
+}
+.toast{
+  position:absolute;left:50%;bottom:54px;transform:translateX(-50%);z-index:700;
+  background:var(--lcd);border:1px solid var(--accent);color:var(--sage);
+  font-family:var(--font-mono);font-size:10px;font-weight:600;letter-spacing:0.06em;
+  padding:6px 12px;border-radius:5px;display:none;white-space:nowrap;
+  box-shadow:0 4px 16px rgba(0,0,0,0.42);pointer-events:none;
+  text-shadow:var(--sage-glow);
+}
+
+/* ── Interactive 31x7 LED Dot-Matrix Canvas ──────────────────────── */
+.matrix-wrap{
+  background:var(--lcd);border:1px solid var(--lcd-b);
+  border-radius:5px;padding:5px;cursor:pointer;
+  box-shadow:var(--lcd-inset);
+  position:relative;flex-shrink:0;
+}
+.matrix-wrap canvas{display:block;width:100%;height:auto;aspect-ratio:31/7;}
+.matrix-meta{
+  display:flex;justify-content:space-between;align-items:center;
+  font-family:var(--font-mono);font-size:7px;letter-spacing:0.12em;
+  color:var(--sage-dim);margin-top:3px;text-transform:uppercase;
+}
+.matrix-meta b{color:var(--accent);}
+
+/* ── Right Panel Actions ─────────────────────────────────────────── */
+.btn-em{
+  background:var(--accent);
+  border:1px solid var(--accent-lip);
+  color:#FFFBF7;
+  font-family:var(--font-mono);font-size:12px;font-weight:700;
+  padding:11px 6px;border-radius:6px;cursor:pointer;
+  letter-spacing:0.14em;text-transform:uppercase;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,0.38),0 3px 0 var(--accent-lip),0 4px 10px rgba(242,84,27,0.22);
+  transition:transform 0.07s ease,box-shadow 0.07s ease,background-color 0.08s ease;
+}
+.btn-em:hover{background:var(--accent-hi);}
+.btn-em:active{transform:translateY(3px);background:var(--accent-dn);box-shadow:0 0 0 var(--accent-lip);}
+
+.sbar{display:flex;flex-direction:column;gap:4px;}
+.stitle{
+  font-family:var(--font-mono);font-size:8px;font-weight:700;
+  letter-spacing:0.12em;text-transform:uppercase;color:var(--ink3);
+  display:flex;justify-content:space-between;align-items:center;
+}
+.stitle b{color:var(--accent);font-variant-numeric:tabular-nums;}
 .sbtns{display:grid;grid-template-columns:repeat(4,1fr);gap:3px;}
-.spdb{padding:5px 0;font-size:9px;font-weight:800;background:#0C1E3B;border:1px solid var(--border-hi);color:var(--dim);border-radius:4px;cursor:pointer;}
-.spdb.active{background:linear-gradient(135deg,var(--cobalt),var(--azure));color:#fff;border-color:var(--cyan);}
-.qgrid{display:grid;grid-template-columns:1fr 1fr;gap:4px;}
-.qb{padding:6px 2px;font-size:9.5px;font-weight:800;border-radius:5px;border:1px solid var(--border-hi);background:#0C1E3B;color:var(--txt);cursor:pointer;text-align:center;}
-.qb.rth{border-color:var(--cyan);color:var(--aqua);background:rgba(20,200,247,.12);}
-.qb.on{border-color:var(--ok);color:#34E8B6;background:rgba(16,217,160,.16);}
-.qb.warn{border-color:var(--warn);color:#FBBF24;background:rgba(245,158,11,.15);}
+.spdb{
+  padding:5px 0;font-family:var(--font-mono);font-size:8.5px;font-weight:700;
+  border-radius:4px;color:var(--ink2);font-variant-numeric:tabular-nums;
+}
+.spdb.active{
+  background:var(--accent);border-color:var(--accent-lip);color:#FFFBF7;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,0.3),0 2px 0 var(--accent-lip);
+}
+.qgrid{display:grid;grid-template-columns:1fr 1fr;gap:5px;}
+.qb{
+  padding:6px 2px;font-family:var(--font-mono);font-size:8.5px;font-weight:700;
+  letter-spacing:0.06em;border-radius:5px;text-align:center;
+}
+.qb.rth{border-color:rgba(242,84,27,0.55);color:var(--accent);}
+.qb.on{background:var(--ok-bg);border-color:var(--led-g);color:var(--ok-txt);}
+.qb.warn{background:var(--warn-bg);border-color:var(--led-a);color:var(--warn-txt);}
 
-#mission-viewport,#nav-viewport{overflow-y:auto;padding:8px;background:#040C1A;display:none;-webkit-overflow-scrolling:touch;}
-.nav-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:8px;}
-.ncard{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:9px;display:flex;flex-direction:column;gap:6px;}
-.ncard h4{font-size:11px;color:var(--aqua);letter-spacing:.7px;text-transform:uppercase;display:flex;justify-content:space-between;align-items:center;}
+/* ── Mission & Nav Secondary Views ───────────────────────────────── */
+#mission-viewport,#nav-viewport{
+  overflow-y:auto;padding:8px;background:var(--bg);
+  background-image:radial-gradient(var(--grain) 1px,transparent 1px);
+  background-size:4px 4px;
+  display:none;-webkit-overflow-scrolling:touch;
+}
+.nav-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(248px,1fr));gap:8px;}
+.ncard{
+  background:var(--panel);border:1px solid var(--border);
+  border-radius:7px;padding:9px;
+  display:flex;flex-direction:column;gap:6px;
+  box-shadow:var(--shadow-panel);
+}
+.ncard h4{
+  font-family:var(--font-mono);font-size:9.5px;font-weight:700;
+  color:var(--ink);letter-spacing:0.1em;text-transform:uppercase;
+  display:flex;justify-content:space-between;align-items:center;
+  padding-bottom:5px;border-bottom:1px solid var(--border);
+}
+.ncard h4 .mnum{color:var(--accent);}
 .nrow{display:flex;gap:5px;align-items:center;flex-wrap:wrap;}
-.nb{padding:5px 8px;font-size:10px;font-weight:700;border-radius:5px;border:1px solid var(--border-hi);background:#0D203F;color:var(--txt);cursor:pointer;}
-.nb.p{background:linear-gradient(135deg,var(--cobalt),var(--azure));border-color:var(--cyan);color:#fff;}
-.nb.ok{background:rgba(16,217,160,.18);border-color:var(--ok);color:#34E8B6;}
-.nb.w{background:rgba(245,158,11,.18);border-color:var(--warn);color:#FBBF24;}
-.nb.d{background:rgba(239,68,68,.18);border-color:var(--bad);color:#FCA5A5;}
-.nb.act{border-color:var(--aqua);background:rgba(20,200,247,.25);color:#fff;}
-.nin{background:#040D1C;border:1px solid var(--border-hi);color:var(--txt);padding:4px 6px;border-radius:4px;font-size:11px;width:72px;}
-.nin-w{width:110px;}
-.nsel{background:#040D1C;border:1px solid var(--border-hi);color:var(--txt);padding:4px 6px;border-radius:4px;font-size:10.5px;}
-.nstat{font-size:10px;color:var(--dim);font-family:monospace;line-height:1.4;}
-.tog{display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;color:#CBE5FF;background:#071429;border:1px solid var(--border);padding:4px 7px;border-radius:5px;cursor:pointer;}
-.tog input{accent-color:var(--cyan);}
-.wp-list{display:flex;flex-direction:column;gap:4px;max-height:185px;overflow-y:auto;padding-right:2px;}
-.wp-row{display:flex;align-items:center;justify-content:space-between;gap:4px;background:#061224;border:1px solid var(--border);border-radius:5px;padding:4px 6px;font-size:10px;font-family:monospace;}
-.wp-row.sel{border-color:var(--aqua);background:#0A2040;}
-.wp-tag{background:var(--azure);color:#fff;font-weight:900;padding:1px 5px;border-radius:4px;font-size:9.5px;}
-.fs-meter{height:6px;background:#040D1C;border:1px solid var(--border);border-radius:4px;overflow:hidden;}
-.fs-fill{height:100%;background:linear-gradient(90deg,var(--azure),var(--aqua));width:100%;transition:width .4s;}
-.fs-fill.warn{background:linear-gradient(90deg,#D97706,#FBBF24);}
-.fs-fill.bad{background:linear-gradient(90deg,#DC2626,#EF4444);}
-input[type=range]{accent-color:var(--aqua);}
+.nb{
+  padding:5px 8px;font-family:var(--font-mono);font-size:9.5px;font-weight:700;
+  letter-spacing:0.04em;border-radius:4px;
+}
+.nb.p{
+  background:var(--accent);border-color:var(--accent-lip);color:#FFFBF7;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,0.32),0 2px 0 var(--accent-lip);
+}
+.nb.p:hover{background:var(--accent-hi);}
+.nb.p:active{box-shadow:0 0 0 var(--accent-lip);}
+.nb.ok{background:var(--ok-bg);border-color:var(--led-g);color:var(--ok-txt);}
+.nb.w{background:var(--warn-bg);border-color:var(--led-a);color:var(--warn-txt);}
+.nb.d,.nb.bad{background:var(--bad-bg);border-color:var(--led-r);color:var(--bad-txt);}
+.nb.act{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);}
 
+.nin,.ninp,.nsel{
+  background:var(--well);border:1px solid var(--border-hi);
+  color:var(--ink);padding:4px 6px;border-radius:4px;
+  font-family:var(--font-mono);font-size:10.5px;
+  box-shadow:var(--well-inset);
+}
+.nin{width:72px;}
+.nin-w{width:112px;}
+.nstat{font-family:var(--font-mono);font-size:9.5px;color:var(--ink2);line-height:1.45;font-variant-numeric:tabular-nums;}
+.tog{
+  display:inline-flex;align-items:center;gap:4px;
+  font-family:var(--font-mono);font-size:9px;font-weight:700;
+  letter-spacing:0.05em;color:var(--ink);
+  background:var(--well);border:1px solid var(--border);
+  padding:4px 7px;border-radius:4px;cursor:pointer;
+}
+.tog input{accent-color:var(--accent);}
+.wp-list{display:flex;flex-direction:column;gap:4px;max-height:185px;overflow-y:auto;padding-right:2px;}
+.wp-row{
+  display:flex;align-items:center;justify-content:space-between;gap:4px;
+  background:var(--well);border:1px solid var(--border);
+  border-radius:4px;padding:4px 6px;
+  font-family:var(--font-mono);font-size:9.5px;font-variant-numeric:tabular-nums;
+}
+.wp-row.sel{border-color:var(--accent);background:var(--accent-soft);}
+.wp-tag{background:var(--accent);color:#FFFBF7;font-weight:700;padding:1px 5px;border-radius:3px;font-size:8.5px;}
+.fs-meter{height:6px;background:var(--well);border:1px solid var(--border);border-radius:3px;overflow:hidden;box-shadow:var(--well-inset);}
+.fs-fill{height:100%;background:var(--led-g);width:100%;transition:width 0.35s linear;}
+.fs-fill.warn{background:var(--led-a);}
+.fs-fill.bad{background:var(--led-r);}
+
+/* ── Mixing-Console Fader Slider ─────────────────────────────────── */
+input[type=range]{
+  -webkit-appearance:none;appearance:none;background:transparent;height:20px;cursor:pointer;
+}
+input[type=range]::-webkit-slider-runnable-track{
+  height:6px;border-radius:3px;background:var(--well);
+  border:1px solid var(--border-hi);box-shadow:var(--well-inset);
+}
+input[type=range]::-moz-range-track{
+  height:6px;border-radius:3px;background:var(--well);
+  border:1px solid var(--border-hi);box-shadow:var(--well-inset);
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;appearance:none;
+  width:14px;height:18px;margin-top:-7px;border-radius:2px;
+  background:linear-gradient(90deg,var(--accent-dn) 0%,var(--accent-dn) 44%,#FFFBF7 44%,#FFFBF7 56%,var(--accent-dn) 56%,var(--accent-dn) 100%);
+  border:1px solid var(--accent-lip);
+  box-shadow:0 2px 0 var(--accent-lip),0 2px 5px rgba(0,0,0,0.28);
+}
+input[type=range]::-moz-range-thumb{
+  width:14px;height:18px;border-radius:2px;
+  background:linear-gradient(90deg,var(--accent-dn) 0%,var(--accent-dn) 44%,#FFFBF7 44%,#FFFBF7 56%,var(--accent-dn) 56%,var(--accent-dn) 100%);
+  border:1px solid var(--accent-lip);
+  box-shadow:0 2px 0 var(--accent-lip);
+}
+
+/* ── Reduced Motion Support ──────────────────────────────────────── */
+@media(prefers-reduced-motion:reduce){
+  .sw-ind,.sub-ind,.sig-meter i,.pill.pulse,.mbar-f,.fs-fill{animation:none!important;transition:none!important;}
+}
+
+/* ── Responsive Orientation Layouts ──────────────────────────────── */
 @media(orientation:landscape){
-  header{height:42px;}
-  .gs-body{display:grid;grid-template-columns:186px 1fr 176px;grid-template-rows:100%;padding:5px;gap:6px;}
+  header{height:44px;}
+  .gs-body{display:grid;grid-template-columns:188px 1fr 182px;grid-template-rows:100%;padding:6px;gap:6px;}
   .panel-card,.vp-panel{height:100%;}
 }
 @media(orientation:portrait){
-  header{flex-wrap:wrap;padding:4px 7px;gap:4px;}
-  .sw-grp{order:3;flex:1 1 100%;justify-content:center;}
+  header{flex-wrap:wrap;padding:5px 7px;gap:5px;}
+  .sw-grp{order:3;flex:1 1 100%;}
   .pills{order:2;margin-left:auto;}
-  .gs-body{display:grid;grid-template-columns:1fr 142px;grid-template-rows:minmax(220px,1fr) auto;padding:5px;gap:5px;overflow-y:auto;}
+  .gs-body{display:grid;grid-template-columns:1fr 152px;grid-template-rows:minmax(230px,1fr) auto;padding:5px;gap:5px;overflow-y:auto;}
   .vp-panel{grid-column:1 / -1;grid-row:1;}
   .panel-drive{grid-column:1;grid-row:2;}
   .panel-actions{grid-column:2;grid-row:2;}
@@ -152,43 +588,21 @@ input[type=range]{accent-color:var(--aqua);}
 <body>
 <header>
   <div class="brand">
-    <svg class="logo-mark" viewBox="0 0 100 100" aria-hidden="true">
-      <defs>
-        <linearGradient id="sg1" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#003B8E"/><stop offset="65%" stop-color="#007AD9"/><stop offset="100%" stop-color="#14C8F7"/>
-        </linearGradient>
-        <linearGradient id="sg2" x1="0%" y1="100%" x2="100%" y2="0%">
-          <stop offset="0%" stop-color="#007AD9"/><stop offset="55%" stop-color="#14C8F7"/><stop offset="100%" stop-color="#2CE0FF"/>
-        </linearGradient>
-      </defs>
-      <path d="M27,19 C46,7 74,14 78,37 C79,43 75,49 70,53 C72,41 64,28 50,23 C42,20 34,19 27,19 Z" fill="url(#sg1)"/>
-      <path d="M14,50 C13,31 27,19 46,23 C54,25 60,29 63,34 C51,29 38,31 28,37 C21,41 16,46 14,50 Z" fill="url(#sg1)"/>
-      <path d="M32,78 C17,67 14,47 24,35 C31,27 41,27 50,31 C39,33 31,40 28,50 C25,60 27,70 32,78 Z" fill="url(#sg2)"/>
-      <path d="M38,42 C31,55 34,71 47,78 C55,83 64,82 71,76 C58,89 35,88 26,70 C21,59 27,48 38,42 Z" fill="url(#sg1)"/>
-      <path d="M41,51 C47,66 62,76 77,69 C82,67 85,62 87,56 C83,71 68,80 51,76 C41,73 37,61 41,51 Z" fill="url(#sg2)"/>
-      <path d="M53,58 C64,58 74,52 79,43 C82,48 80,56 72,60 C65,63 58,61 53,58 Z" fill="url(#sg1)"/>
-      <ellipse cx="73" cy="14" rx="3.4" ry="1.9" fill="#007AD9"/>
-      <ellipse cx="81" cy="20" rx="3.8" ry="2.1" transform="rotate(15 81 20)" fill="#14C8F7"/>
-      <path d="M86,28 C89,28 91,33 88.5,37 C86,35 85,32 86,28 Z" fill="#14C8F7"/>
-      <path d="M79,31 C83,32 85,38 82,44 C79,40 78,35 79,31 Z" fill="#14C8F7"/>
-      <path d="M70,48 C75,45 78,39 78,33 C75,38 71,43 70,48 Z" fill="#007AD9"/>
-      <path d="M85,39 C89,40 90,46 86,51 C84,48 84,43 85,39 Z" fill="#2CE0FF"/>
-      <path d="M89,50 C92,51 92,57 88,60 C87,57 87,53 89,50 Z" fill="#14C8F7"/>
+    <svg class="logo-mark" viewBox="0 0 28 28" aria-hidden="true">
+      <rect x="2" y="2" width="24" height="24" rx="5" fill="none" stroke="currentColor" stroke-width="2"/>
+      <circle cx="9.5" cy="9.5" r="2.2" fill="#F2541B"/>
+      <path d="M8 18.5 C10.5 14.5, 13.5 14.5, 15.5 18.5 C17 21.5, 19.5 17, 21 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
     </svg>
-    <svg class="logo-word" viewBox="0 0 118 22" aria-label="SWAMN">
-      <g fill="none" stroke="#F0F8FF" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M18,5 H7 C4,5 2.5,6.5 2.5,8.7 C2.5,11 4,12 7,12 H15 C18,12 19.5,13.2 19.5,15.5 C19.5,17.8 18,19.2 15,19.2 H3"/>
-        <path d="M25,4.8 L30.5,19.2 L36.5,7.8 L42.5,19.2 L48,4.8"/>
-        <path d="M53.5,19.2 L62.5,4.8 L71.5,19.2"/>
-        <path d="M77,19.2 L77,4.8 L86,15 L95,4.8 L95,19.2"/>
-        <path d="M101,19.2 L101,4.8 L114.5,19.2 L114.5,4.8"/>
-      </g>
-      <circle cx="62.5" cy="17" r="2.6" fill="#14C8F7"/>
-    </svg>
-    <span class="badge" id="link-badge" style="cursor:pointer;" title="Tap to switch LoRa / ESP-NOW" onclick="setView('nav')">ESP-NOW</span>
+    <div class="brand-txt">
+      <span class="brand-name">SWAMN</span>
+      <span class="brand-unit">UNIT: AL-01</span>
+    </div>
+    <span class="badge" id="link-badge" title="Tap to switch LoRa / ESP-NOW" onclick="setView('nav')">ESP-NOW</span>
+    <button id="btn-theme" class="btn-xs btn-theme" title="Toggle Cream / Charcoal Theme" onclick="toggleTheme()">&#9680;</button>
     <button id="btn-fs" class="btn-xs" onclick="toggleFs()">FULL</button>
   </div>
-  <div class="sw-grp">
+  <div class="sw-grp" role="tablist">
+    <div class="sw-ind" id="sw-ind"></div>
     <button id="sw-map" class="sw active" onclick="setView('map')">MAP</button>
     <button id="sw-mis" class="sw" onclick="setView('mission')">MISSION <span id="mis-cnt">(0)</span></button>
     <button id="sw-nav" class="sw" onclick="setView('nav')">NAV &amp; FS</button>
@@ -203,9 +617,11 @@ input[type=range]{accent-color:var(--aqua);}
 </header>
 
 <div class="gs-body">
-  <!-- LEFT: DRIVE -->
+  <!-- LEFT: 01 / DRIVE -->
   <div class="panel-drive panel-card">
+    <div class="mod-hd"><span><span class="num">01</span> / DRIVE</span><span>CH.01</span></div>
     <div class="sub-sw">
+      <div class="sub-ind" id="sub-ind"></div>
       <button id="sub-joy" class="sub-b active" onclick="setInput('joy')">JOYSTICK</button>
       <button id="sub-dpad" class="sub-b" onclick="setInput('dpad')">D-PAD</button>
     </div>
@@ -216,270 +632,294 @@ input[type=range]{accent-color:var(--aqua);}
       <div class="dpad-row"><button class="btn-dp" id="b-fwd">&#9650;<span>FWD</span></button></div>
       <div class="dpad-row">
         <button class="btn-dp" id="b-left">&#9664;<span>L</span></button>
-        <button class="btn-dp" id="b-stop" style="background:#450A0A;border-color:#991B1B;">&#9632;</button>
+        <button class="btn-dp stop" id="b-stop">&#9632;</button>
         <button class="btn-dp" id="b-right">&#9654;<span>R</span></button>
       </div>
       <div class="dpad-row"><button class="btn-dp" id="b-rev">&#9660;<span>REV</span></button></div>
     </div>
-    <div class="meters">
-      <div class="mbox"><span>L</span><span id="d-left" class="mval">0%</span></div>
-      <div class="mbox"><span>R</span><span id="d-right" class="mval">0%</span></div>
+    <div class="lcd-strip">
+      <div class="meters">
+        <div class="mbox">
+          <div class="mbox-top"><span>THR.L</span><span id="d-left" class="mval">0%</span></div>
+          <div class="mbar"><div id="bar-left" class="mbar-f"></div></div>
+        </div>
+        <div class="mbox">
+          <div class="mbox-top"><span>THR.R</span><span id="d-right" class="mval">0%</span></div>
+          <div class="mbar"><div id="bar-right" class="mbar-f"></div></div>
+        </div>
+      </div>
     </div>
+    <div class="grille" aria-hidden="true"></div>
   </div>
 
-  <!-- CENTER: MAP / MISSION / NAV & FAILSAFE -->
+  <!-- CENTER: 02 / WORK BAY -->
   <div class="vp-panel">
+    <div class="mod-hd vp-hd">
+      <span><span class="num">02</span> / WORK BAY · <span id="vp-sub-lbl">RADAR</span></span>
+      <span>SPEC_PANEL</span>
+    </div>
     <div id="fs-banner" class="fs-banner">
       <span id="fs-b-txt">FAILSAFE ACTIVE</span>
-      <button class="btn-xs" style="background:#040D1C;border-color:#fff;color:#fff;" onclick="resumeManual()">Manual</button>
+      <button class="btn-xs" style="background:var(--lcd);border-color:var(--sage);color:var(--sage);box-shadow:none;" onclick="resumeManual()">MANUAL</button>
     </div>
     <div class="vp-stage">
-    <div id="map-viewport" class="vp-box">
-      <canvas id="radar-canvas"></canvas>
-      <div id="leaflet-map"></div>
-      <div class="hud-ov">
-        <div class="htag"><span class="hlbl">GPS</span><span id="hud-fix" class="hval" style="color:#ef4444;">SEARCH</span></div>
-        <div class="htag"><span class="hlbl">HDG</span><span id="hud-hdg" class="hval">--&deg;</span></div>
-        <div class="htag"><span class="hlbl">SPD</span><span id="hud-spd" class="hval">0.0</span></div>
-        <div class="htag"><span class="hlbl">HOME</span><span id="hud-home" class="hval">--</span></div>
-        <div class="htag"><span class="hlbl">TRAIL</span><span id="hud-dist" class="hval">0m</span></div>
-        <div class="htag"><span class="hlbl">MODE</span><span id="hud-mode" class="hval">MANUAL</span></div>
-      </div>
-      <div class="fabs">
-        <button class="fab" title="Center Boat" onclick="centerBoat()">&#127919;</button>
-        <button class="fab" id="fab-wp" title="Tap Map/Radar to Add Waypoint" onclick="toggleWpTap()">&#128204;</button>
-        <button class="fab" title="Zoom In" onclick="zoomMap(1.4)">+</button>
-        <button class="fab" title="Zoom Out" onclick="zoomMap(0.7)">-</button>
-        <button class="fab" id="fab-layer" title="Map / Offline Radar" onclick="toggleLayer()">R</button>
-      </div>
-      <div id="wp-inspect" class="wp-inspect">
-        <div class="nrow" style="justify-content:space-between;">
-          <b id="wi-title" style="font-size:11px;color:var(--aqua);">W1</b>
-          <button class="btn-xs" onclick="closeWpInspect()">&#10005;</button>
-        </div>
-        <div id="wi-info" class="nstat">--</div>
-        <div class="nrow">
-          <button class="nb" onclick="moveWp(inspIdx,-1)">&#9650;</button>
-          <button class="nb" onclick="moveWp(inspIdx,1)">&#9660;</button>
-          <button class="nb ok" onclick="orbitInspWp()">Orbit</button>
-          <button class="nb d" onclick="delWp(inspIdx)">Del</button>
-        </div>
-      </div>
-      <div id="wp-quick" class="wp-quick">
-        <span id="wq-stat" class="nstat" style="color:var(--txt);">TAP MAP/RADAR TO ADD WP</span>
-        <div class="nrow">
-          <button class="nb" onclick="addBoatWp()">+Boat</button>
-          <button class="nb" onclick="undoWp()">Undo</button>
-          <button class="nb" onclick="setView('mission')">Edit</button>
-          <button class="nb p" onclick="sendMission()">Launch</button>
-        </div>
-      </div>
-    </div>
+      <span class="ctick tl" aria-hidden="true"></span>
+      <span class="ctick tr" aria-hidden="true"></span>
+      <span class="ctick bl" aria-hidden="true"></span>
+      <span class="ctick br" aria-hidden="true"></span>
 
-    <!-- ON-PHONE MISSION DRAWER / EDITOR -->
-    <div id="mission-viewport" class="vp-box">
-      <div class="nav-grid">
-        <div class="ncard">
-          <h4><span>Phone Waypoint Builder</span><span id="wp-route-stat" style="color:var(--txt);font-family:monospace;">0/32 | 0m</span></h4>
-          <div class="nrow">
-            <button class="nb p" onclick="startTapBuild()">+ Tap Map/Radar</button>
-            <button class="nb ok" onclick="addBoatWp()">+ Boat Pos</button>
-            <button class="nb" onclick="addPhoneGpsWp()">+ Phone GPS</button>
-          </div>
-          <div class="nrow">
-            <input id="wp-in-lat" class="nin nin-w" type="number" step="any" placeholder="Lat e.g. 25.297">
-            <input id="wp-in-lon" class="nin nin-w" type="number" step="any" placeholder="Lon e.g. 83.106">
-            <button class="nb" onclick="addManualWp()">+ Add</button>
-          </div>
-          <div class="nrow">
-            <label class="tog"><input type="checkbox" id="chk-mis-rth" checked onchange="syncMissionFlags()"> RTH on Complete</label>
-            <label class="tog"><input type="checkbox" id="chk-mis-loop" onchange="syncMissionFlags()"> Loop Patrol</label>
-          </div>
-          <div class="nrow">
-            <button class="nb p" onclick="sendMission()">Send &amp; Start Mission</button>
-            <button class="nb" onclick="undoWp()">Undo</button>
-            <button class="nb d" onclick="clearAllWps()">Clear WPs</button>
-            <button class="nb w" onclick="resumeManual()">Stop</button>
-          </div>
-          <div id="wp-list" class="wp-list">
-            <div class="nstat">No waypoints yet. Tap Map/Radar pin or generate a pattern.</div>
-          </div>
+      <div id="map-viewport" class="vp-box">
+        <canvas id="radar-canvas"></canvas>
+        <div id="leaflet-map"></div>
+        <div class="hud-ov">
+          <div class="htag"><span class="hlbl">GPS</span><span id="hud-fix" class="hval" style="color:#E6493C;">SRCH</span></div>
+          <div class="htag"><span class="hlbl">HDG</span><span id="hud-hdg" class="hval">--&deg;</span></div>
+          <div class="htag"><span class="hlbl">SPD</span><span id="hud-spd" class="hval">0.0</span></div>
+          <div class="htag"><span class="hlbl">HOME</span><span id="hud-home" class="hval">--</span></div>
+          <div class="htag"><span class="hlbl">TRAIL</span><span id="hud-dist" class="hval">0m</span></div>
+          <div class="htag"><span class="hlbl">MODE</span><span id="hud-mode" class="hval">MANUAL</span></div>
+          <div class="sig-meter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
         </div>
-
-        <div class="ncard">
-          <h4>Quick Pattern Generator</h4>
-          <div class="nrow">
-            <select id="pat-type" class="nsel">
-              <option value="line">Out &amp; Back Line</option>
-              <option value="box">Survey Box / Grid</option>
-              <option value="circle">Circle / Orbit Ring</option>
-            </select>
-            <select id="pat-ref" class="nsel">
-              <option value="boat">Around Boat</option>
-              <option value="home">Around Home</option>
-              <option value="center">Map/Radar Ref</option>
-            </select>
-          </div>
-          <div class="nrow">
-            <span class="nstat">Span/R(m):</span><input id="pat-len" class="nin" type="number" value="30" min="5" max="400">
-            <span class="nstat">Width(m):</span><input id="pat-wid" class="nin" type="number" value="20" min="5" max="400">
-          </div>
-          <div class="nrow">
-            <span class="nstat">Brg(&deg;):</span><input id="pat-brg" class="nin" type="number" value="0" min="0" max="359">
-            <button class="nb" onclick="useBoatHdgPat()">Boat Hdg</button>
-            <span class="nstat">Pts/Pass:</span><input id="pat-cnt" class="nin" style="width:54px;" type="number" value="6" min="2" max="16">
-          </div>
-          <div class="nrow">
-            <button class="nb p" onclick="genPattern(true)">Generate (Replace)</button>
-            <button class="nb ok" onclick="genPattern(false)">Append Pattern</button>
-          </div>
-
-          <h4 style="margin-top:4px;">Saved Presets (Offline)</h4>
-          <div class="nrow">
-            <input id="pre-name" class="nin nin-w" type="text" placeholder="Preset name">
-            <button class="nb ok" onclick="savePreset()">Save</button>
-          </div>
-          <div class="nrow">
-            <select id="pre-sel" class="nsel" style="flex:1;min-width:110px;"></select>
-            <button class="nb p" onclick="loadPreset()">Load</button>
-            <button class="nb d" onclick="delPreset()">Del</button>
-          </div>
+        <div class="fabs">
+          <button class="fab" title="Center Boat" onclick="centerBoat()">&#8982;</button>
+          <button class="fab" id="fab-wp" title="Tap Map/Radar to Add Waypoint" onclick="toggleWpTap()">&#9673;</button>
+          <button class="fab" title="Zoom In" onclick="zoomMap(1.4)">+</button>
+          <button class="fab" title="Zoom Out" onclick="zoomMap(0.7)">&minus;</button>
+          <button class="fab" id="fab-layer" title="Map / Offline Radar" onclick="toggleLayer()">R</button>
         </div>
-      </div>
-    </div>
-
-    <!-- NAV / FAILSAFE / HELM ASSIST / COMPASS CAL -->
-    <div id="nav-viewport" class="vp-box">
-      <div class="nav-grid">
-        <div class="ncard">
-          <h4><span>5-Min Idle RTH &amp; Failsafe Shield</span><span id="fs-reason-lbl" style="color:var(--aqua);">NONE</span></h4>
+        <div id="wp-inspect" class="wp-inspect">
           <div class="nrow" style="justify-content:space-between;">
-            <span class="nstat">Idle RTH: <b id="fs-idle-txt" style="color:var(--aqua);">05:00</b></span>
-            <span class="nstat">Link RTH: <b id="fs-link-txt" style="color:var(--txt);">--</b></span>
-            <button class="nb ok" onclick="pingIdle()">I'm Here (Reset)</button>
+            <b id="wi-title" class="mono" style="font-size:10px;color:var(--accent);">W1</b>
+            <button class="btn-xs" onclick="closeWpInspect()">&#10005;</button>
           </div>
-          <div class="fs-meter"><div id="fs-idle-bar" class="fs-fill"></div></div>
+          <div id="wi-info" class="nstat">--</div>
           <div class="nrow">
-            <span class="nstat">Idle Auto-RTH:</span>
-            <button class="nb fs-id" data-s="60" onclick="setIdlePreset(60)">1m</button>
-            <button class="nb fs-id" data-s="180" onclick="setIdlePreset(180)">3m</button>
-            <button class="nb fs-id act" data-s="300" onclick="setIdlePreset(300)">5m</button>
-            <button class="nb fs-id" data-s="600" onclick="setIdlePreset(600)">10m</button>
-            <button class="nb fs-id" data-s="0" onclick="setIdlePreset(0)">OFF</button>
-          </div>
-          <div class="nrow">
-            <span class="nstat">Link RTH(s):</span><input id="in-link-s" class="nin" style="width:54px;" type="number" value="60" min="0" max="600">
-            <span class="nstat">Low-Bat(V):</span><input id="in-vbat-v" class="nin" style="width:54px;" type="number" value="0" min="0" max="25" step="0.1" title="0=OFF, e.g. 10.8V">
-            <button class="nb" onclick="setVbatPreset(0)">OFF</button>
-            <button class="nb" onclick="setVbatPreset(10.8)">10.8V</button>
-            <button class="nb" onclick="setVbatPreset(11.1)">11.1V</button>
-          </div>
-          <div class="nrow">
-            <label class="tog"><input type="checkbox" id="chk-auto-home" checked onchange="sendFsFlag('auto_home',this.checked)"> Auto-Home</label>
-            <label class="tog"><input type="checkbox" id="chk-fs-mrth" checked onchange="sendFsFlag('mission_rth',this.checked)"> Mission RTH</label>
-            <label class="tog"><input type="checkbox" id="chk-fs-loop" onchange="sendFsFlag('mission_loop',this.checked)"> Loop</label>
-            <label class="tog"><input type="checkbox" id="chk-gps-hold" checked onchange="sendFsFlag('gps_loss_hold',this.checked)"> GPS-Loss Hold</label>
-          </div>
-          <div class="nrow">
-            <button class="nb p" onclick="sendFailsafe()">Apply Failsafe Config</button>
+            <button class="nb" onclick="moveWp(inspIdx,-1)">&#9650;</button>
+            <button class="nb" onclick="moveWp(inspIdx,1)">&#9660;</button>
+            <button class="nb ok" onclick="orbitInspWp()">Orbit</button>
+            <button class="nb d" onclick="delWp(inspIdx)">Del</button>
           </div>
         </div>
-
-        <div class="ncard">
-          <h4>Helm Assist &amp; Useful Commands</h4>
+        <div id="wp-quick" class="wp-quick">
+          <span id="wq-stat" class="nstat" style="color:var(--ink);">TAP MAP/RADAR TO ADD WP</span>
           <div class="nrow">
-            <button class="nb p" onclick="sendMode('rth')">Come Home Now (RTH)</button>
-            <button class="nb" onclick="resumeManual()">Resume Manual</button>
+            <button class="nb" onclick="addBoatWp()">+Boat</button>
+            <button class="nb" onclick="undoWp()">Undo</button>
+            <button class="nb" onclick="setView('mission')">Edit</button>
+            <button class="nb p" onclick="sendMission()">Launch</button>
           </div>
-          <div class="nrow">
-            <span class="nstat">Trim: <b id="trim-val" style="color:var(--aqua);">0</b></span>
-            <input id="in-trim" type="range" min="-20" max="20" value="0" style="flex:1;" oninput="previewTrim(this.value)" onchange="applyTrim(this.value)">
-            <button class="nb" onclick="applyTrim(0)">0</button>
-          </div>
-          <div class="nrow">
-            <span class="nstat">Hdg Hold:</span>
-            <input id="in-hdg" class="nin" style="width:62px;" type="number" value="-1" min="-1" max="359" title="-1 = Current Hdg">
-            <button class="nb" onclick="setCurHdgInput()">Cur</button>
-            <button class="nb ok" onclick="cmdHdgHold()">Hold Hdg</button>
-            <button class="nb p" onclick="cmdCruise()">Cruise Fwd</button>
-          </div>
-          <div class="nrow">
-            <span class="nstat">Orbit R(m):</span>
-            <input id="in-orbit-r" class="nin" style="width:56px;" type="number" value="8" min="2" max="100">
-            <button class="nb ok" onclick="cmdOrbit('boat')">Orbit Boat</button>
-            <button class="nb" onclick="cmdOrbit('home')">Orbit Home</button>
-          </div>
-          <div class="nrow">
-            <span class="nstat">Anchor(m):</span>
-            <input id="in-loiter-r" class="nin" style="width:54px;" type="number" value="2" min="1" max="30">
-            <button class="nb ok" onclick="sendMode('loiter')">Drop Anchor</button>
-          </div>
-          <div class="nrow">
-            <span class="nstat">Fence(m):</span>
-            <input id="in-fence-r" class="nin" style="width:58px;" type="number" value="60" min="10" max="500">
-            <button class="nb w" onclick="sendMode('fence_on')">Arm Fence</button>
-            <button class="nb" onclick="sendMode('fence_off')">Fence Off</button>
-          </div>
-        </div>
-
-        <div class="ncard">
-          <h4>Compass Cal &amp; Boat Front Align</h4>
-          <div class="nstat" id="cal-stat">Waiting for boat compass...</div>
-          <div class="nrow">
-            <button class="nb p" id="b-spin" onclick="toggleSpinCal()">1. Start 360 Spin</button>
-            <button class="nb" onclick="calCmd('invert',-1)">2. Flip CW/CCW</button>
-          </div>
-          <div class="nrow">
-            <span class="nstat">Front(&deg;):</span>
-            <input id="in-bow" class="nin" type="number" value="0" min="0" max="359.9" step="0.5">
-            <button class="nb ok" onclick="alignBow()">3. Set Boat Front</button>
-          </div>
-          <div class="nrow">
-            <button class="nb w" onclick="calCmd('reset',0)">Reset Cal</button>
-            <button class="nb" onclick="calCmd('status',0)">Refresh</button>
-          </div>
-          <div class="nstat">Point nose North (0&deg;) or enter bearing above, then tap Set Boat Front.</div>
-        </div>
-
-        <div class="ncard">
-          <h4>Radio Link (LoRa &harr; ESP-NOW)</h4>
-          <div class="nstat">Active Link: <b id="link-cur-lbl" style="color:var(--aqua);">ESP-NOW</b></div>
-          <div class="nrow">
-            <button class="nb p" id="b-lnk-lora" onclick="switchRadioLink('lora', false)">Switch Both &rarr; LoRa</button>
-            <button class="nb ok" id="b-lnk-esp" onclick="switchRadioLink('espnow', false)">Switch Both &rarr; ESP-NOW</button>
-          </div>
-          <div class="nrow">
-            <button class="nb" onclick="switchRadioLink('lora', true)">Remote Only &rarr; LoRa</button>
-            <button class="nb" onclick="switchRadioLink('espnow', true)">Remote Only &rarr; ESP-NOW</button>
-          </div>
-          <div class="nstat">Switch Both commands Boat first, then Remote. Use Remote Only if Boat &amp; Remote are out of sync.</div>
-        </div>
-
-        <div class="ncard">
-          <h4>Wi-Fi Router / Hotspot (for Google Maps)</h4>
-          <div class="nstat">Status: <b id="sta-stat" style="color:var(--dim);">Disconnected</b></div>
-          <div class="nstat" id="sta-link-row" style="display:none;">Open: <a id="sta-ip-lnk" href="#" style="color:var(--aqua);font-weight:800;">--</a> &bull; <a href="http://swamn.local" style="color:var(--aqua);font-weight:800;">swamn.local</a></div>
-          <div class="nrow">
-            <input class="ninp" id="in-sta-ssid" type="text" placeholder="Wi-Fi SSID" style="flex:1;min-width:90px;">
-            <input class="ninp" id="in-sta-pass" type="password" placeholder="Password" style="flex:1;min-width:90px;">
-          </div>
-          <div class="nrow">
-            <button class="nb p" onclick="wifiConnect()">Connect &amp; Save</button>
-            <button class="nb bad" onclick="wifiDisconnect()">Disconnect</button>
-          </div>
-          <div class="nstat">Connects ESP32 to your router/phone hotspot so you can open the dashboard with internet for Google Maps.</div>
         </div>
       </div>
-    </div>
-    <div id="toast" class="toast"></div>
+
+      <!-- ON-PHONE MISSION DRAWER / EDITOR -->
+      <div id="mission-viewport" class="vp-box">
+        <div class="nav-grid">
+          <div class="ncard">
+            <h4><span><span class="mnum">01</span> / Waypoint Builder</span><span id="wp-route-stat" style="color:var(--ink2);font-family:var(--font-mono);">0/32 | 0m</span></h4>
+            <div class="nrow">
+              <button class="nb p" onclick="startTapBuild()">+ Tap Map/Radar</button>
+              <button class="nb ok" onclick="addBoatWp()">+ Boat Pos</button>
+              <button class="nb" onclick="addPhoneGpsWp()">+ Phone GPS</button>
+            </div>
+            <div class="nrow">
+              <input id="wp-in-lat" class="nin nin-w" type="number" step="any" placeholder="Lat e.g. 25.297">
+              <input id="wp-in-lon" class="nin nin-w" type="number" step="any" placeholder="Lon e.g. 83.106">
+              <button class="nb" onclick="addManualWp()">+ Add</button>
+            </div>
+            <div class="nrow">
+              <label class="tog"><input type="checkbox" id="chk-mis-rth" checked onchange="syncMissionFlags()"> RTH on Complete</label>
+              <label class="tog"><input type="checkbox" id="chk-mis-loop" onchange="syncMissionFlags()"> Loop Patrol</label>
+            </div>
+            <div class="nrow">
+              <button class="nb p" onclick="sendMission()">Send &amp; Start Mission</button>
+              <button class="nb" onclick="undoWp()">Undo</button>
+              <button class="nb d" onclick="clearAllWps()">Clear WPs</button>
+              <button class="nb w" onclick="resumeManual()">Stop</button>
+            </div>
+            <div id="wp-list" class="wp-list">
+              <div class="nstat">No waypoints yet. Tap Map/Radar pin or generate a pattern.</div>
+            </div>
+          </div>
+
+          <div class="ncard">
+            <h4><span><span class="mnum">02</span> / Pattern Generator</span></h4>
+            <div class="nrow">
+              <select id="pat-type" class="nsel">
+                <option value="line">Out &amp; Back Line</option>
+                <option value="box">Survey Box / Grid</option>
+                <option value="circle">Circle / Orbit Ring</option>
+              </select>
+              <select id="pat-ref" class="nsel">
+                <option value="boat">Around Boat</option>
+                <option value="home">Around Home</option>
+                <option value="center">Map/Radar Ref</option>
+              </select>
+            </div>
+            <div class="nrow">
+              <span class="nstat">Span/R(m):</span><input id="pat-len" class="nin" type="number" value="30" min="5" max="400">
+              <span class="nstat">Width(m):</span><input id="pat-wid" class="nin" type="number" value="20" min="5" max="400">
+            </div>
+            <div class="nrow">
+              <span class="nstat">Brg(&deg;):</span><input id="pat-brg" class="nin" type="number" value="0" min="0" max="359">
+              <button class="nb" onclick="useBoatHdgPat()">Boat Hdg</button>
+              <span class="nstat">Pts:</span><input id="pat-cnt" class="nin" style="width:50px;" type="number" value="6" min="2" max="16">
+            </div>
+            <div class="nrow">
+              <button class="nb p" onclick="genPattern(true)">Generate (Replace)</button>
+              <button class="nb ok" onclick="genPattern(false)">Append Pattern</button>
+            </div>
+
+            <h4 style="margin-top:4px;"><span><span class="mnum">03</span> / Saved Presets</span><span>OFFLINE</span></h4>
+            <div class="nrow">
+              <input id="pre-name" class="nin nin-w" type="text" placeholder="Preset name">
+              <button class="nb ok" onclick="savePreset()">Save</button>
+            </div>
+            <div class="nrow">
+              <select id="pre-sel" class="nsel" style="flex:1;min-width:110px;"></select>
+              <button class="nb p" onclick="loadPreset()">Load</button>
+              <button class="nb d" onclick="delPreset()">Del</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- NAV / FAILSAFE / HELM ASSIST / COMPASS CAL -->
+      <div id="nav-viewport" class="vp-box">
+        <div class="nav-grid">
+          <div class="ncard">
+            <h4><span><span class="mnum">01</span> / Failsafe Shield</span><span id="fs-reason-lbl" style="color:var(--accent);">NONE</span></h4>
+            <div class="nrow" style="justify-content:space-between;">
+              <span class="nstat">Idle RTH: <b id="fs-idle-txt" style="color:var(--accent);">05:00</b></span>
+              <span class="nstat">Link RTH: <b id="fs-link-txt" style="color:var(--ink);">--</b></span>
+              <button class="nb ok" onclick="pingIdle()">I'm Here</button>
+            </div>
+            <div class="fs-meter"><div id="fs-idle-bar" class="fs-fill"></div></div>
+            <div class="nrow">
+              <span class="nstat">Auto-RTH:</span>
+              <button class="nb fs-id" data-s="60" onclick="setIdlePreset(60)">1m</button>
+              <button class="nb fs-id" data-s="180" onclick="setIdlePreset(180)">3m</button>
+              <button class="nb fs-id act" data-s="300" onclick="setIdlePreset(300)">5m</button>
+              <button class="nb fs-id" data-s="600" onclick="setIdlePreset(600)">10m</button>
+              <button class="nb fs-id" data-s="0" onclick="setIdlePreset(0)">OFF</button>
+            </div>
+            <div class="nrow">
+              <span class="nstat">Link(s):</span><input id="in-link-s" class="nin" style="width:52px;" type="number" value="60" min="0" max="600">
+              <span class="nstat">Bat(V):</span><input id="in-vbat-v" class="nin" style="width:52px;" type="number" value="0" min="0" max="25" step="0.1" title="0=OFF, e.g. 10.8V">
+              <button class="nb" onclick="setVbatPreset(0)">OFF</button>
+              <button class="nb" onclick="setVbatPreset(10.8)">10.8V</button>
+              <button class="nb" onclick="setVbatPreset(11.1)">11.1V</button>
+            </div>
+            <div class="nrow">
+              <label class="tog"><input type="checkbox" id="chk-auto-home" checked onchange="sendFsFlag('auto_home',this.checked)"> Auto-Home</label>
+              <label class="tog"><input type="checkbox" id="chk-fs-mrth" checked onchange="sendFsFlag('mission_rth',this.checked)"> Mission RTH</label>
+              <label class="tog"><input type="checkbox" id="chk-fs-loop" onchange="sendFsFlag('mission_loop',this.checked)"> Loop</label>
+              <label class="tog"><input type="checkbox" id="chk-gps-hold" checked onchange="sendFsFlag('gps_loss_hold',this.checked)"> GPS Hold</label>
+            </div>
+            <div class="nrow">
+              <button class="nb p" onclick="sendFailsafe()">Apply Failsafe Config</button>
+            </div>
+          </div>
+
+          <div class="ncard">
+            <h4><span><span class="mnum">02</span> / Helm Assist</span><span>FADER</span></h4>
+            <div class="nrow">
+              <button class="nb p" onclick="sendMode('rth')">Come Home Now (RTH)</button>
+              <button class="nb" onclick="resumeManual()">Resume Manual</button>
+            </div>
+            <div class="nrow">
+              <span class="nstat">Trim: <b id="trim-val" style="color:var(--accent);">0</b></span>
+              <input id="in-trim" type="range" min="-20" max="20" value="0" style="flex:1;" oninput="previewTrim(this.value)" onchange="applyTrim(this.value)">
+              <button class="nb" onclick="applyTrim(0)">0</button>
+            </div>
+            <div class="nrow">
+              <span class="nstat">Hdg Hold:</span>
+              <input id="in-hdg" class="nin" style="width:58px;" type="number" value="-1" min="-1" max="359" title="-1 = Current Hdg">
+              <button class="nb" onclick="setCurHdgInput()">Cur</button>
+              <button class="nb ok" onclick="cmdHdgHold()">Hold Hdg</button>
+              <button class="nb p" onclick="cmdCruise()">Cruise</button>
+            </div>
+            <div class="nrow">
+              <span class="nstat">Orbit R(m):</span>
+              <input id="in-orbit-r" class="nin" style="width:52px;" type="number" value="8" min="2" max="100">
+              <button class="nb ok" onclick="cmdOrbit('boat')">Orbit Boat</button>
+              <button class="nb" onclick="cmdOrbit('home')">Orbit Home</button>
+            </div>
+            <div class="nrow">
+              <span class="nstat">Anchor(m):</span>
+              <input id="in-loiter-r" class="nin" style="width:52px;" type="number" value="2" min="1" max="30">
+              <button class="nb ok" onclick="sendMode('loiter')">Drop Anchor</button>
+            </div>
+            <div class="nrow">
+              <span class="nstat">Fence(m):</span>
+              <input id="in-fence-r" class="nin" style="width:56px;" type="number" value="60" min="10" max="500">
+              <button class="nb w" onclick="sendMode('fence_on')">Arm Fence</button>
+              <button class="nb" onclick="sendMode('fence_off')">Fence Off</button>
+            </div>
+          </div>
+
+          <div class="ncard">
+            <h4><span><span class="mnum">03</span> / Compass Cal</span><span>ALIGN</span></h4>
+            <div class="nstat" id="cal-stat">Waiting for boat compass...</div>
+            <div class="nrow">
+              <button class="nb p" id="b-spin" onclick="toggleSpinCal()">1. Start 360 Spin</button>
+              <button class="nb" onclick="calCmd('invert',-1)">2. Flip CW/CCW</button>
+            </div>
+            <div class="nrow">
+              <span class="nstat">Front(&deg;):</span>
+              <input id="in-bow" class="nin" type="number" value="0" min="0" max="359.9" step="0.5">
+              <button class="nb ok" onclick="alignBow()">3. Set Boat Front</button>
+            </div>
+            <div class="nrow">
+              <button class="nb w" onclick="calCmd('reset',0)">Reset Cal</button>
+              <button class="nb" onclick="calCmd('status',0)">Refresh</button>
+            </div>
+            <div class="nstat">Point nose North (0&deg;) or enter bearing above, then tap Set Boat Front.</div>
+          </div>
+
+          <div class="ncard">
+            <h4><span><span class="mnum">04</span> / Radio Link</span><span>RF</span></h4>
+            <div class="nstat">Active Link: <b id="link-cur-lbl" style="color:var(--accent);">ESP-NOW</b></div>
+            <div class="nrow">
+              <button class="nb p" id="b-lnk-lora" onclick="switchRadioLink('lora', false)">Both &rarr; LoRa</button>
+              <button class="nb ok" id="b-lnk-esp" onclick="switchRadioLink('espnow', false)">Both &rarr; ESP-NOW</button>
+            </div>
+            <div class="nrow">
+              <button class="nb" onclick="switchRadioLink('lora', true)">Remote &rarr; LoRa</button>
+              <button class="nb" onclick="switchRadioLink('espnow', true)">Remote &rarr; ESP-NOW</button>
+            </div>
+            <div class="nstat">Switch Both commands Boat first, then Remote. Use Remote Only if out of sync.</div>
+          </div>
+
+          <div class="ncard">
+            <h4><span><span class="mnum">05</span> / Wi-Fi STA</span><span>MAPS</span></h4>
+            <div class="nstat">Status: <b id="sta-stat" style="color:var(--ink3);">Disconnected</b></div>
+            <div class="nstat" id="sta-link-row" style="display:none;">Open: <a id="sta-ip-lnk" href="#" style="color:var(--accent);font-weight:700;">--</a> &bull; <a href="http://swamn.local" style="color:var(--accent);font-weight:700;">swamn.local</a></div>
+            <div class="nrow">
+              <input class="ninp" id="in-sta-ssid" type="text" placeholder="Wi-Fi SSID" style="flex:1;min-width:90px;">
+              <input class="ninp" id="in-sta-pass" type="password" placeholder="Password" style="flex:1;min-width:90px;">
+            </div>
+            <div class="nrow">
+              <button class="nb p" onclick="wifiConnect()">Connect &amp; Save</button>
+              <button class="nb bad" onclick="wifiDisconnect()">Disconnect</button>
+            </div>
+            <div class="nstat">Connects ESP32 to your router/hotspot for internet &amp; Google Maps.</div>
+          </div>
+        </div>
+      </div>
+      <div id="toast" class="toast"></div>
     </div>
   </div>
 
-  <!-- RIGHT: ACTIONS -->
+  <!-- RIGHT: 03 / ACTIONS -->
   <div class="panel-actions panel-card">
+    <div class="mod-hd"><span><span class="num">03</span> / ACTIONS</span><span>TX-01</span></div>
+    <div class="matrix-wrap" onclick="cycleMatrixMode()" title="Tap to cycle LED matrix mode">
+      <canvas id="led-matrix" width="155" height="35"></canvas>
+      <div class="matrix-meta"><span>DOT 31&times;7</span><b id="mtx-mode">TEXT</b></div>
+    </div>
     <button class="btn-em" onclick="emergencyStop()">ALL-STOP</button>
     <div class="sbar">
-      <div class="stitle"><span>SPEED LIMIT</span><b id="spd-lbl" style="color:var(--aqua);">40%</b></div>
+      <div class="stitle"><span>SPEED LIMIT</span><b id="spd-lbl">40%</b></div>
       <div class="sbtns">
         <button class="spdb" id="sp-25" onclick="setSpeed(25)">25%</button>
         <button class="spdb active" id="sp-40" onclick="setSpeed(40)">40%</button>
@@ -495,10 +935,32 @@ input[type=range]{accent-color:var(--aqua);}
       <button class="qb" id="b-hh" onclick="quickHdgHold()">HDG HOLD</button>
       <button class="qb" id="b-clr" onclick="clearTrail()">CLR TRAIL</button>
     </div>
+    <div class="grille" aria-hidden="true"></div>
   </div>
 </div>
 
 <script>
+// ── Theme Persistence (Matte Cream / TX-6 Charcoal) ──────────────────
+function applyTheme(t){
+  const theme = (t === 'dark') ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', theme);
+  const meta = document.getElementById('meta-theme');
+  if(meta) meta.content = theme === 'dark' ? '#1C1C1A' : '#ECEAE4';
+  const btn = document.getElementById('btn-theme');
+  if(btn) btn.innerText = theme === 'dark' ? '\u2600' : '\u25D0';
+  try{ localStorage.setItem('swamn_theme', theme); }catch(_){}
+  if(typeof renderRadar === 'function') renderRadar();
+}
+function toggleTheme(){
+  vib(12);
+  applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+}
+try{
+  const savedTheme = localStorage.getItem('swamn_theme');
+  if(savedTheme === 'dark' || savedTheme === 'light') applyTheme(savedTheme);
+}catch(_){}
+
+// ── State ────────────────────────────────────────────────────────────
 let maxSpeed = 40, driveInt = null, curL = 0, curR = 0, activeDir = null;
 let curView = 'map', curLayer = 'radar', wpTapMode = false, calSpinning = false;
 let trail = [], totalDistM = 0, startPt = null, homePt = null, vessel = null, phonePt = null;
@@ -522,6 +984,152 @@ function toast(msg, ms=2400){
   toastTmr = setTimeout(()=>{ el.style.display = 'none'; }, ms);
 }
 
+function updateThrusterBars(l, r){
+  const dl = document.getElementById('d-left');
+  const dr = document.getElementById('d-right');
+  const bl = document.getElementById('bar-left');
+  const br = document.getElementById('bar-right');
+  if(dl) dl.innerText = l + '%';
+  if(dr) dr.innerText = r + '%';
+  if(bl){ bl.style.width = Math.min(100, Math.abs(l)) + '%'; bl.style.background = l < 0 ? '#F2541B' : 'var(--sage)'; }
+  if(br){ br.style.width = Math.min(100, Math.abs(r)) + '%'; br.style.background = r < 0 ? '#F2541B' : 'var(--sage)'; }
+}
+
+// ── Interactive 31x7 LED Dot-Matrix Display (~12fps, Low-Power) ──────
+const mtxCv = document.getElementById('led-matrix');
+const mtxCtx = mtxCv ? mtxCv.getContext('2d') : null;
+const MTX_W = 31, MTX_H = 7;
+const MTX_MODES = ['TEXT', 'WAVE', 'CLOCK', 'SCAN'];
+let mtxModeIdx = 0, mtxFrame = 0, mtxLastMs = 0, mtxRaf = null;
+const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const FONT3 = {
+  '0':[7,5,5,5,7],'1':[2,6,2,2,7],'2':[7,1,7,4,7],'3':[7,1,7,1,7],'4':[5,5,7,1,1],
+  '5':[7,4,7,1,7],'6':[7,4,7,5,7],'7':[7,1,1,1,1],'8':[7,5,7,5,7],'9':[7,5,7,1,7],
+  'A':[2,5,7,5,5],'B':[6,5,6,5,6],'C':[7,4,4,4,7],'D':[6,5,5,5,6],'E':[7,4,6,4,7],
+  'F':[7,4,6,4,4],'G':[7,4,5,5,7],'H':[5,5,7,5,5],'I':[7,2,2,2,7],'J':[1,1,1,5,7],
+  'K':[5,5,6,5,5],'L':[4,4,4,4,7],'M':[5,7,7,5,5],'N':[5,7,7,7,5],'O':[7,5,5,5,7],
+  'P':[7,5,7,4,4],'Q':[7,5,5,7,1],'R':[7,5,6,5,5],'S':[7,4,7,1,7],'T':[7,2,2,2,2],
+  'U':[5,5,5,5,7],'V':[5,5,5,5,2],'W':[5,5,7,7,5],'X':[5,5,2,5,5],'Y':[5,5,2,2,2],
+  'Z':[7,1,2,4,7],'-':[0,0,7,0,0],':':[0,2,0,2,0],'.':[0,0,0,0,2],'/':[1,1,2,4,4],
+  ' ':[0,0,0,0,0]
+};
+function cycleMatrixMode(){
+  vib(12);
+  mtxModeIdx = (mtxModeIdx + 1) % MTX_MODES.length;
+  const lbl = document.getElementById('mtx-mode');
+  if(lbl) lbl.innerText = MTX_MODES[mtxModeIdx];
+  drawMatrix();
+}
+function drawMatrix(){
+  if(!mtxCtx) return;
+  const cw = mtxCv.width, ch = mtxCv.height;
+  mtxCtx.clearRect(0, 0, cw, ch);
+  const stepX = cw / MTX_W, stepY = ch / MTX_H;
+  const rad = Math.min(stepX, stepY) * 0.36;
+  const grid = Array.from({length:MTX_H}, ()=>Array(MTX_W).fill(0)); // 0=off, 1=sage, 2=orange
+  const mode = MTX_MODES[mtxModeIdx];
+
+  if(mode === 'TEXT'){
+    const hdg = lastTlm.fused_heading_deg !== undefined ? Math.round(lastTlm.fused_heading_deg) : (lastTlm.heading_deg !== undefined ? Math.round(lastTlm.heading_deg) : '--');
+    const txt = `SWAMN AL-01  ${(lastTlm.link||'ESP').toUpperCase()}  HDG:${hdg}  `;
+    const cols = [];
+    for(let i=0;i<txt.length;i++){
+      const g = FONT3[txt[i].toUpperCase()] || FONT3[' '];
+      for(let x=0;x<3;x++){
+        let col = 0;
+        for(let y=0;y<5;y++){ if((g[y]>>(2-x))&1) col |= (1<<y); }
+        cols.push(col);
+      }
+      cols.push(0);
+    }
+    const off = prefersReducedMotion ? 0 : (mtxFrame % cols.length);
+    for(let x=0;x<MTX_W;x++){
+      const col = cols[(x + off) % cols.length];
+      for(let y=0;y<5;y++){
+        if((col>>y)&1) grid[y+1][x] = (txt[Math.floor(((x+off)%cols.length)/4)]==='-' || (lastTlm.rth_active && x%4===0)) ? 2 : 1;
+      }
+    }
+  } else if(mode === 'WAVE'){
+    const amp = Math.max(0.45, Math.min(1, (Math.abs(curL)+Math.abs(curR))/160 + 0.35));
+    for(let x=0;x<MTX_W;x++){
+      const v = Math.sin(x * 0.45 + mtxFrame * 0.42) * Math.cos(x * 0.12 - mtxFrame * 0.15) * amp;
+      const y = Math.round(3 + v * 2.8);
+      if(y>=0 && y<MTX_H){
+        grid[y][x] = (y === 0 || y === 6) ? 2 : 1;
+        if(y > 3 && y-1>=0) grid[y-1][x] = 1;
+        if(y < 3 && y+1<MTX_H) grid[y+1][x] = 1;
+      }
+    }
+  } else if(mode === 'CLOCK'){
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2,'0');
+    const mm = String(now.getMinutes()).padStart(2,'0');
+    const sep = (Math.floor(mtxFrame/6)%2===0) ? ':' : ' ';
+    const str = hh + sep + mm;
+    let cx = 6;
+    for(let i=0;i<str.length;i++){
+      const g = FONT3[str[i]] || FONT3[' '];
+      const w = (str[i]===':' || str[i]===' ') ? 1 : 3;
+      for(let x=0;x<w;x++){
+        for(let y=0;y<5;y++){
+          const bit = (w===1) ? ((g[y]>>1)&1) : ((g[y]>>(2-x))&1);
+          if(bit && cx+x<MTX_W) grid[y+1][cx+x] = (str[i]===':') ? 2 : 1;
+        }
+      }
+      cx += w + 1;
+    }
+  } else {
+    const pos = Math.round((Math.sin(mtxFrame * 0.24) * 0.5 + 0.5) * (MTX_W - 1));
+    for(let x=0;x<MTX_W;x++){
+      const d = Math.abs(x - pos);
+      if(d === 0){ for(let y=0;y<MTX_H;y++) grid[y][x] = 2; }
+      else if(d <= 2){ for(let y=1;y<MTX_H-1;y++) grid[y][x] = 1; }
+      else if(d === 3){ grid[3][x] = 1; }
+    }
+  }
+
+  for(let y=0;y<MTX_H;y++){
+    for(let x=0;x<MTX_W;x++){
+      const s = grid[y][x];
+      const px = x * stepX + stepX * 0.5;
+      const py = y * stepY + stepY * 0.5;
+      mtxCtx.beginPath();
+      mtxCtx.arc(px, py, rad, 0, Math.PI * 2);
+      if(s === 2){
+        mtxCtx.fillStyle = '#F2541B';
+        mtxCtx.shadowColor = '#F2541B';
+        mtxCtx.shadowBlur = 4;
+      } else if(s === 1){
+        mtxCtx.fillStyle = '#B7D3A8';
+        mtxCtx.shadowColor = 'rgba(183,211,168,0.6)';
+        mtxCtx.shadowBlur = 3;
+      } else {
+        mtxCtx.fillStyle = 'rgba(183,211,168,0.11)';
+        mtxCtx.shadowBlur = 0;
+      }
+      mtxCtx.fill();
+    }
+  }
+  mtxCtx.shadowBlur = 0;
+}
+function tickMatrix(ts){
+  if(document.hidden || prefersReducedMotion){ mtxRaf = null; return; }
+  if(ts - mtxLastMs >= 83){ // ~12 fps cap
+    mtxLastMs = ts;
+    mtxFrame++;
+    drawMatrix();
+  }
+  mtxRaf = requestAnimationFrame(tickMatrix);
+}
+function startMatrixLoop(){
+  drawMatrix();
+  if(!prefersReducedMotion && !document.hidden && !mtxRaf){
+    mtxLastMs = 0;
+    mtxRaf = requestAnimationFrame(tickMatrix);
+  }
+}
+
 // ── WebSocket + HTTP Bridge ──────────────────────────────────────────
 function connectWs(){
   try{
@@ -530,7 +1138,46 @@ function connectWs(){
     ws.onclose = () => { wsOk = false; setTimeout(connectWs, 1500); };
     ws.onerror = () => { wsOk = false; };
     ws.onmessage = (ev) => {
-      try { handleTelemetry(JSON.parse(ev.data)); } catch(_){}
+      try {
+        const d = JSON.parse(ev.data);
+        if(d && d.event === 'cmd_rejected'){
+          if(d.cmd === 'rth' && !d.home_set){
+            toast('RTH rejected — Home not set! Tap SET HOME first');
+          } else if(d.cmd === 'mission'){
+            toast('Mission rejected — incomplete or invalid waypoints');
+          } else if(d.cmd === 'waypoint'){
+            toast(`Waypoint #${(d.idx ?? 0) + 1} rejected by boat — upload aborted`);
+          } else if(d.cmd === 'sethome' && !d.fix){
+            toast('Set Home rejected — waiting for GPS fix');
+          } else if((d.cmd === 'hdg_hold' || d.cmd === 'cruise') && !d.compass_ok){
+            toast('Heading mode rejected — compass/heading not ready');
+          } else if((d.cmd === 'loiter' || d.cmd === 'orbit' || d.cmd === 'fence_on') && !d.fix){
+            toast(`${d.cmd.toUpperCase()} rejected — waiting for GPS fix`);
+          } else if(!d.fix){
+            toast('Command rejected — waiting for GPS fix');
+          } else {
+            toast(`Boat rejected ${d.cmd || 'mode'} command`);
+          }
+          return;
+        }
+        if(d && d.event === 'cmd_timeout'){
+          if(d.cmd === 'waypoint'){
+            toast(`Waypoint #${(d.idx ?? 0) + 1}/${d.total || '?'} timed out — retry Launch`);
+          } else if(d.cmd === 'wp_clear'){
+            toast('Waypoint clear timed out — check boat link');
+          } else if(d.cmd === 'mission'){
+            toast('Mission start timed out — check boat link & retry');
+          } else {
+            toast(`Command ${d.cmd || ''} timed out — no ACK from boat`);
+          }
+          return;
+        }
+        if(d && d.event === 'mission_started'){
+          toast(`Mission started (${d.total || missionWps.length} WPs)`);
+          return;
+        }
+        handleTelemetry(d);
+      } catch(_){}
     };
   }catch(_){ wsOk = false; }
 }
@@ -543,7 +1190,7 @@ function sendJson(obj, httpFallbackUrl){
   return false;
 }
 
-// ── Fullscreen & View Switcher ───────────────────────────────────────
+// ── Fullscreen & View Switcher (with Sliding Indicator) ──────────────
 function toggleFs(){
   vib();
   if(!document.fullscreenElement){
@@ -554,12 +1201,17 @@ function toggleFs(){
 }
 function setView(v){
   curView = v;
+  const idx = v==='map' ? 0 : (v==='mission' ? 1 : 2);
+  const ind = document.getElementById('sw-ind');
+  if(ind) ind.style.transform = `translateX(${idx*100}%)`;
   document.getElementById('sw-map').classList.toggle('active', v==='map');
   document.getElementById('sw-mis').classList.toggle('active', v==='mission');
   document.getElementById('sw-nav').classList.toggle('active', v==='nav');
   document.getElementById('map-viewport').style.display = (v==='map') ? 'block' : 'none';
   document.getElementById('mission-viewport').style.display = (v==='mission') ? 'block' : 'none';
   document.getElementById('nav-viewport').style.display = (v==='nav') ? 'block' : 'none';
+  const subLbl = document.getElementById('vp-sub-lbl');
+  if(subLbl) subLbl.innerText = v==='map' ? (curLayer==='radar'?'RADAR':'MAP') : (v==='mission'?'MISSION':'NAV & FS');
   if(v==='map'){
     if(curLayer==='radar') resizeRadar();
     else if(lMap) setTimeout(()=>lMap.invalidateSize(),100);
@@ -632,7 +1284,14 @@ window.addEventListener('touchend', (e)=>{ if((jAct || activeDir) && (!e.touches
 window.addEventListener('touchcancel', forceReleaseControls, {passive:true});
 window.addEventListener('blur', forceReleaseControls);
 window.addEventListener('pagehide', forceReleaseControls);
-document.addEventListener('visibilitychange', ()=>{ if(document.hidden) forceReleaseControls(); });
+document.addEventListener('visibilitychange', ()=>{
+  if(document.hidden){
+    forceReleaseControls();
+    if(mtxRaf){ cancelAnimationFrame(mtxRaf); mtxRaf = null; }
+  } else {
+    startMatrixLoop();
+  }
+});
 
 function moveJoy(e, force=false){
   const dx = e.clientX - jCX, dy = e.clientY - jCY;
@@ -641,12 +1300,25 @@ function moveJoy(e, force=false){
   joyKnob.style.transform = `translate(calc(-50% + ${kx}px),calc(-50% + ${ky}px))`;
   if(dist < 4){ sendDrive(0, 0, true); return; }
   const nx = kx / jR, ny = -ky / jR;
-  let l = Math.max(-100, Math.min(100, (ny + nx*0.75)*maxSpeed));
-  let r = Math.max(-100, Math.min(100, (ny - nx*0.75)*maxSpeed));
-  sendDrive(l, r, force);
+  const mag = Math.min(1, Math.hypot(nx, ny));
+  const dir = (Math.abs(ny) < 0.15 || ny >= 0) ? 1 : -1;
+  let l = 0, r = 0;
+  if(Math.abs(nx) < 0.15){
+    l = ny * maxSpeed;
+    r = ny * maxSpeed;
+  } else if(nx > 0){
+    l = dir * mag * maxSpeed;
+    r = 0;
+  } else {
+    l = 0;
+    r = dir * mag * maxSpeed;
+  }
+  sendDrive(Math.max(-100, Math.min(100, l)), Math.max(-100, Math.min(100, r)), force);
 }
 
 function setInput(m){
+  const ind = document.getElementById('sub-ind');
+  if(ind) ind.style.transform = m === 'dpad' ? 'translateX(100%)' : 'translateX(0%)';
   document.getElementById('sub-joy').classList.toggle('active', m==='joy');
   document.getElementById('sub-dpad').classList.toggle('active', m==='dpad');
   document.getElementById('joy-wrap').style.display = (m==='joy')?'flex':'none';
@@ -684,11 +1356,11 @@ function bindDpad(id, fn){
 }
 bindDpad('b-fwd',   ()=>[maxSpeed, maxSpeed]);
 bindDpad('b-rev',   ()=>[-maxSpeed,-maxSpeed]);
-bindDpad('b-left',  ()=>[-maxSpeed, maxSpeed]);
-bindDpad('b-right', ()=>[maxSpeed,-maxSpeed]);
+bindDpad('b-left',  ()=>[0, maxSpeed]);
+bindDpad('b-right', ()=>[maxSpeed, 0]);
 document.getElementById('b-stop').addEventListener('click', emergencyStop);
 
-// Optional Desktop Keyboard Driving (does not interfere with touch)
+// Optional Desktop Keyboard Driving
 const keysDown = new Set();
 function applyKeys(){
   const fwd = keysDown.has('w')||keysDown.has('arrowup');
@@ -702,9 +1374,12 @@ function applyKeys(){
     return;
   }
   keyDriving = true;
-  const l = Math.max(-100, Math.min(100, (thr + str*0.8)*maxSpeed));
-  const r = Math.max(-100, Math.min(100, (thr - str*0.8)*maxSpeed));
-  sendDrive(l, r, true);
+  const dir = thr !== 0 ? thr : 1;
+  let l = 0, r = 0;
+  if(str > 0){ l = dir * maxSpeed; r = 0; }
+  else if(str < 0){ l = 0; r = dir * maxSpeed; }
+  else { l = thr * maxSpeed; r = thr * maxSpeed; }
+  sendDrive(Math.max(-100, Math.min(100, l)), Math.max(-100, Math.min(100, r)), true);
 }
 window.addEventListener('keydown', (e)=>{
   if(['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)) return;
@@ -746,8 +1421,7 @@ function dispatchHttpDrive(tl, tr){
 function sendDrive(l, r, force=false){
   const tl = Math.round(l), tr = Math.round(r), now = Date.now();
   curL = tl; curR = tr;
-  document.getElementById('d-left').innerText = tl + '%';
-  document.getElementById('d-right').innerText = tr + '%';
+  updateThrusterBars(tl, tr);
   if(!force && tl===lastSentL && tr===lastSentR && (now-lastTxMs < 300)) return;
   if(!force && (now-lastTxMs < 75)) return;
   lastSentL = tl; lastSentR = tr; lastTxMs = now;
@@ -764,10 +1438,9 @@ function stopMotorsOnly(){
   if(driveAbort){ try{ driveAbort.abort(); }catch(_){} driveAbort = null; }
   driveInFlight = false;
   curL = curR = lastSentL = lastSentR = 0; lastTxMs = Date.now();
-  document.getElementById('d-left').innerText = '0%';
-  document.getElementById('d-right').innerText = '0%';
+  updateThrusterBars(0, 0);
   const seq = ++driveSeq;
-  sendJson({op:'drive', l:0, r:0, estop:0, seq}, `/api/drive?left=0&right=0&sid=${driveSid}&seq=${seq}`);
+  sendJson({op:'drive', l:0, r:0, estop:0, sid:driveSid, seq}, `/api/drive?left=0&right=0&sid=${driveSid}&seq=${seq}`);
 }
 function emergencyStop(){
   vib(60); keysDown.clear();
@@ -778,10 +1451,9 @@ function emergencyStop(){
   if(driveAbort){ try{ driveAbort.abort(); }catch(_){} driveAbort = null; }
   driveInFlight = false;
   curL = curR = lastSentL = lastSentR = 0; lastTxMs = Date.now();
-  document.getElementById('d-left').innerText = '0%';
-  document.getElementById('d-right').innerText = '0%';
+  updateThrusterBars(0, 0);
   const seq = ++driveSeq;
-  sendJson({op:'drive', l:0, r:0, estop:1, seq}, `/api/stop?sid=${driveSid}&seq=${seq}`);
+  sendJson({op:'drive', l:0, r:0, estop:1, sid:driveSid, seq}, `/api/stop?sid=${driveSid}&seq=${seq}`);
   toast('ALL-STOP SENT');
 }
 
@@ -934,8 +1606,12 @@ function sendMode(mode){
     return;
   }
   if(mode==='rth'){
+    if(!lastTlm.home_set){
+      toast('Home not set — wait for Auto-Home or tap SET HOME');
+    } else {
+      toast('Return-To-Home Requested');
+    }
     sendJson({op:'mode', mode:'rth'}, '/api/rth');
-    toast('Return-To-Home Engaged');
     return;
   }
   sendJson({op:'mode', mode}, '/api/rth/cancel');
@@ -957,18 +1633,21 @@ function sendMission(){
   if(ws && wsOk && ws.readyState===1){
     ws.send(JSON.stringify({op:'mission', wps: missionWps, rth_end: missionRth?1:0, loop: missionLoop?1:0}));
   } else {
-    fetch('/api/waypoints/clear').then(async()=>{
+    fetch('/api/waypoints/clear').then(async(r0)=>{
+      if(!r0.ok) throw new Error('clear failed');
       for(let i=0;i<missionWps.length;i++){
-        await fetch(`/api/waypoints/add?lat=${missionWps[i].lat}&lon=${missionWps[i].lon}&idx=${i}&total=${missionWps.length}`);
+        const ri = await fetch(`/api/waypoints/add?lat=${missionWps[i].lat}&lon=${missionWps[i].lon}&idx=${i}&total=${missionWps.length}`);
+        if(!ri.ok) throw new Error(`wp ${i+1} failed`);
       }
-      await fetch(`/api/waypoints/start?rth_end=${missionRth?1:0}&loop=${missionLoop?1:0}`);
-    }).catch(()=>{});
+      const rs = await fetch(`/api/waypoints/start?rth_end=${missionRth?1:0}&loop=${missionLoop?1:0}`);
+      if(!rs.ok) throw new Error('start failed');
+    }).catch((err)=>{ toast(`Upload failed: ${err && err.message ? err.message : 'network error'}`); });
   }
   wpTapMode = false;
   document.getElementById('fab-wp').classList.remove('on');
   setView('map');
   updateWpUi();
-  toast(`Launching ${missionWps.length} WPs`);
+  toast(`Uploading ${missionWps.length} WPs...`);
 }
 function startTapBuild(){
   wpTapMode = true;
@@ -1002,7 +1681,7 @@ function addPhoneGpsWp(){
       if(lMap && !vessel && !homePt) lMap.setView([phonePt.lat, phonePt.lon], 18);
       toast(`Added Phone GPS as W${missionWps.length}`);
     }
-  }, (err)=>{
+  }, ()=>{
     toast('Phone GPS blocked/unavailable (HTTP/permission)');
   }, {enableHighAccuracy:true, timeout:6000, maximumAge:5000});
 }
@@ -1047,8 +1726,8 @@ function showWpInspect(i){
   const prev = i>0 ? missionWps[i-1] : (vessel || homePt);
   const dPrev = prev ? havM(prev.lat, prev.lon, wp.lat, wp.lon).toFixed(1)+'m' : '--';
   const dBoat = vessel ? havM(vessel.lat, vessel.lon, wp.lat, wp.lon).toFixed(1)+'m' : '--';
-  document.getElementById('wi-title').innerText = `Waypoint W${i+1} / ${missionWps.length}`;
-  document.getElementById('wi-info').innerText = `${wp.lat.toFixed(6)}, ${wp.lon.toFixed(6)}\nLeg: ${dPrev} | From Boat: ${dBoat}`;
+  document.getElementById('wi-title').innerText = `WP W${i+1} / ${missionWps.length}`;
+  document.getElementById('wi-info').innerText = `${wp.lat.toFixed(6)}, ${wp.lon.toFixed(6)}\nLeg: ${dPrev} | Boat: ${dBoat}`;
   document.getElementById('wp-inspect').style.display = 'flex';
   renderRadar();
 }
@@ -1098,12 +1777,12 @@ function renderWpList(){
     const prev = i>0 ? missionWps[i-1] : (vessel || homePt);
     const leg = prev ? havM(prev.lat, prev.lon, wp.lat, wp.lon).toFixed(0)+'m' : '--';
     html += `<div class="wp-row ${i===inspIdx?'sel':''}">
-      <div><span class="wp-tag">W${i+1}</span> ${wp.lat.toFixed(5)},${wp.lon.toFixed(5)} <span style="color:var(--dim);">+${leg}</span></div>
+      <div><span class="wp-tag">W${i+1}</span> ${wp.lat.toFixed(5)},${wp.lon.toFixed(5)} <span style="color:var(--ink3);">+${leg}</span></div>
       <div class="nrow" style="gap:2px;">
         <button class="btn-xs" onclick="moveWp(${i},-1)">&#9650;</button>
         <button class="btn-xs" onclick="moveWp(${i},1)">&#9660;</button>
         <button class="btn-xs" onclick="focusWp(${i})">&#9678;</button>
-        <button class="btn-xs" style="color:#FCA5A5;" onclick="delWp(${i})">&#10005;</button>
+        <button class="btn-xs" style="color:var(--bad-txt);" onclick="delWp(${i})">&#10005;</button>
       </div>
     </div>`;
   }
@@ -1116,7 +1795,6 @@ function focusWp(i){
   if(curLayer==='radar'){
     const ref = getMapRef();
     if(ref){
-      const dpr = window.devicePixelRatio||1, w=canvas.width/dpr, h=canvas.height/dpr;
       const cosLat = Math.max(0.01, Math.cos(ref.lat*Math.PI/180));
       panX = -(wp.lon - ref.lon)*111320*cosLat*rZoom;
       panY = (wp.lat - ref.lat)*111132*rZoom;
@@ -1346,7 +2024,7 @@ function wifiDisconnect(){
   fetch('/api/wifi?clear=1').then(r=>r.json()).then(()=>{
     const st = document.getElementById('sta-stat');
     const lr = document.getElementById('sta-link-row');
-    if(st){ st.innerText='Disconnected'; st.style.color='var(--dim)'; }
+    if(st){ st.innerText='Disconnected'; st.style.color='var(--ink3)'; }
     if(lr) lr.style.display='none';
   }).catch(()=>{});
 }
@@ -1360,16 +2038,16 @@ function handleTelemetry(g){
   if(staStat){
     if(g.sta_connected && g.sta_ip){
       staStat.innerText = `Connected (${g.sta_ssid || 'Wi-Fi'})`;
-      staStat.style.color = '#34E8B6';
+      staStat.style.color = 'var(--ok-txt)';
       if(staLnk){ staLnk.innerText = 'http://' + g.sta_ip; staLnk.href = 'http://' + g.sta_ip; }
       if(staRow) staRow.style.display = 'block';
     } else if(g.sta_ssid){
       staStat.innerText = `Connecting to ${g.sta_ssid}...`;
-      staStat.style.color = '#FBBF24';
+      staStat.style.color = 'var(--warn-txt)';
       if(staRow) staRow.style.display = 'none';
     } else {
       staStat.innerText = 'Disconnected';
-      staStat.style.color = 'var(--dim)';
+      staStat.style.color = 'var(--ink3)';
       if(staRow) staRow.style.display = 'none';
     }
   }
@@ -1401,20 +2079,17 @@ function handleTelemetry(g){
   else if(g.extra_mode==='hdg_hold') modeTxt=`HDG ${g.hold_hdg!==undefined?Math.round(g.hold_hdg)+'\u00b0':''}`;
   else if(g.extra_mode==='cruise') modeTxt='CRUISE';
   else if(g.loiter_active) modeTxt='ANCHOR';
-  else if(g.mission_active) modeTxt=`WP ${(g.wp_idx||0)+1}/${g.wp_total||0}`;
+  else if(g.mission_active){ const tot = g.wp_total||0; const cur = tot>0 ? Math.min((g.wp_idx||0)+1, tot) : 1; modeTxt=`WP ${cur}/${tot}`; }
   document.getElementById('hud-mode').innerText = modeTxt;
   document.getElementById('b-rth').classList.toggle('on', !!g.rth_active);
   document.getElementById('b-anc').classList.toggle('on', !!g.loiter_active);
   document.getElementById('b-hh').classList.toggle('on', g.extra_mode==='hdg_hold');
 
-  // Show actual boat thruster % when autonomous mode is active and user isn't manually driving
   const autoAct = !!g.rth_active || !!g.loiter_active || !!g.mission_active || !!g.orbit_active || (g.extra_mode && g.extra_mode!=='none');
   if(!jAct && !activeDir && !keyDriving && autoAct && g.left!==undefined && g.right!==undefined){
-    document.getElementById('d-left').innerText = g.left + '%';
-    document.getElementById('d-right').innerText = g.right + '%';
+    updateThrusterBars(g.left, g.right);
   }
 
-  // Failsafe & Idle Auto-RTH Sync (update inputs only when boat value changes)
   if(g.idle_rth_s !== undefined && g.idle_rth_s !== prevFs.idle_rth_s){
     prevFs.idle_rth_s = g.idle_rth_s;
     idleRthS = Number(g.idle_rth_s);
@@ -1486,7 +2161,7 @@ function handleTelemetry(g){
     fsBan.style.display = 'none';
   }
 
-  if(g.home_set && g.home_lat && g.home_lon){
+  if(g.home_set && (g.home_lat || g.home_lon)){
     homePt = {lat:g.home_lat, lon:g.home_lon};
     document.getElementById('hud-home').innerText = (g.dist_home_m||0) + 'm';
   }
@@ -1503,12 +2178,12 @@ function handleTelemetry(g){
 
   const fixEl = document.getElementById('hud-fix');
   if(!g.fix || !g.lat || !g.lon){
-    fixEl.innerText = `SRCH(${g.sats||0})`; fixEl.style.color = '#ef4444';
+    fixEl.innerText = `SRCH(${g.sats||0})`; fixEl.style.color = '#E6493C';
     if(vessel) vessel.heading = hdg;
     if(curLayer==='radar') renderRadar(); else updateLeaflet();
     return;
   }
-  fixEl.innerText = `${g.sats}sat`; fixEl.style.color = '#34E8B6';
+  fixEl.innerText = `${g.sats}sat`; fixEl.style.color = '#B7D3A8';
   vessel = {lat:g.lat, lon:g.lon, speed:g.speed_kmph||0, heading:hdg, t:Date.now()};
   if(!startPt){ startPt = {lat:g.lat, lon:g.lon}; if(lMap) lMap.setView([g.lat,g.lon],18); }
 
@@ -1526,7 +2201,7 @@ function handleTelemetry(g){
   if(curLayer==='radar') renderRadar(); else updateLeaflet();
 }
 
-// ── Offline Vector Radar (Equirectangular + Inverse Tap-to-Place/Inspect) ──
+// ── Offline Phosphor Vector Radar ────────────────────────────────────
 function getMapRef(){
   return vessel || homePt || startPt || phonePt || (missionWps.length ? missionWps[0] : null);
 }
@@ -1565,22 +2240,22 @@ function renderRadar(){
   const cla = ref ? ref.lat : 0, clo = ref ? ref.lon : 0;
   const cx=w/2+panX, cy=h/2+panY;
 
-  // Crosshair & range rings
-  ctx.strokeStyle='rgba(21,54,99,.75)'; ctx.lineWidth=1;
+  // Phosphor sage dot crosshair & range rings
+  ctx.strokeStyle='rgba(183,211,168,0.16)'; ctx.lineWidth=1;
   ctx.beginPath(); ctx.moveTo(cx,0); ctx.lineTo(cx,h); ctx.moveTo(0,cy); ctx.lineTo(w,cy); ctx.stroke();
-  ctx.font='9px monospace'; ctx.fillStyle='#5A82B0';
+  ctx.font='9px "IBM Plex Mono",monospace'; ctx.fillStyle='rgba(183,211,168,0.5)';
   [10,25,50,100,200,500].forEach(rm=>{
     const rp = rm*rZoom;
     if(rp>12 && rp<Math.max(w,h)*1.5){
       ctx.beginPath(); ctx.arc(cx,cy,rp,0,Math.PI*2); ctx.stroke();
-      ctx.fillText(rm+'m', cx+rp+3, cy-2);
+      ctx.fillText(rm+'M', cx+rp+3, cy-2);
     }
   });
-  ctx.fillStyle='#2CE0FF'; ctx.fillText('N', cx-3, 13);
+  ctx.fillStyle='#F2541B'; ctx.fillText('N', cx-3, 14);
 
   if(!ref){
-    ctx.fillStyle='#85A8D0'; ctx.textAlign='center';
-    ctx.fillText('Waiting for GPS Fix or Home (or +Phone GPS)...', w/2, h/2);
+    ctx.fillStyle='#6C7D63'; ctx.textAlign='center';
+    ctx.fillText('AWAITING GPS FIX / HOME (+PHONE GPS)', w/2, h/2);
     ctx.textAlign='start'; return;
   }
 
@@ -1588,42 +2263,42 @@ function renderRadar(){
   if(lastTlm.fence_active && homePt){
     const fR = Math.max(10, parseFloat(document.getElementById('in-fence-r').value || '60')) * rZoom;
     const hp = ll2px(homePt.lat, homePt.lon, cla, clo, w, h);
-    ctx.save(); ctx.setLineDash([5,4]); ctx.strokeStyle = lastTlm.fence_breach ? '#EF4444' : '#F59E0B';
+    ctx.save(); ctx.setLineDash([5,4]); ctx.strokeStyle = lastTlm.fence_breach ? '#E6493C' : '#E08A0D';
     ctx.lineWidth=1.5; ctx.beginPath(); ctx.arc(hp.x, hp.y, fR, 0, Math.PI*2); ctx.stroke(); ctx.restore();
   }
   // Orbit target ring
   if((lastTlm.orbit_active || lastTlm.extra_mode==='orbit') && (orbitPt || homePt || vessel)){
     const oc = orbitPt || homePt || vessel;
     const op = ll2px(oc.lat, oc.lon, cla, clo, w, h);
-    ctx.save(); ctx.setLineDash([4,4]); ctx.strokeStyle='#2CE0FF'; ctx.lineWidth=1.5;
+    ctx.save(); ctx.setLineDash([4,4]); ctx.strokeStyle='#B7D3A8'; ctx.lineWidth=1.5;
     ctx.beginPath(); ctx.arc(op.x, op.y, orbitRadM*rZoom, 0, Math.PI*2); ctx.stroke(); ctx.restore();
   }
 
   // Boat Trail
   if(trail.length>1){
-    ctx.beginPath(); ctx.strokeStyle='#14C8F7'; ctx.lineWidth=2.5;
+    ctx.save(); ctx.setLineDash([4,5]); ctx.beginPath(); ctx.strokeStyle='rgba(183,211,168,0.68)'; ctx.lineWidth=2.0;
     trail.forEach((p,i)=>{ const pt=ll2px(p.lat,p.lon,cla,clo,w,h); i?ctx.lineTo(pt.x,pt.y):ctx.moveTo(pt.x,pt.y); });
-    ctx.stroke();
+    ctx.stroke(); ctx.restore();
   }
 
-  // Mission Route Path
+  // Mission Route Path (Signal Orange)
   if(missionWps.length>0){
     const orig = vessel || homePt;
     if(orig){
       const op = ll2px(orig.lat, orig.lon, cla, clo, w, h);
       const w0 = ll2px(missionWps[0].lat, missionWps[0].lon, cla, clo, w, h);
-      ctx.save(); ctx.setLineDash([4,4]); ctx.strokeStyle='rgba(245,158,11,.6)'; ctx.lineWidth=1.5;
+      ctx.save(); ctx.setLineDash([4,4]); ctx.strokeStyle='rgba(242,84,27,0.6)'; ctx.lineWidth=1.5;
       ctx.beginPath(); ctx.moveTo(op.x,op.y); ctx.lineTo(w0.x,w0.y); ctx.stroke(); ctx.restore();
     }
     if(missionWps.length>1){
-      ctx.beginPath(); ctx.strokeStyle='#FBBF24'; ctx.lineWidth=2.2;
+      ctx.save(); ctx.setLineDash([5,5]); ctx.beginPath(); ctx.strokeStyle='rgba(242,84,27,0.82)'; ctx.lineWidth=2.0;
       missionWps.forEach((wp,i)=>{ const pt=ll2px(wp.lat,wp.lon,cla,clo,w,h); i?ctx.lineTo(pt.x,pt.y):ctx.moveTo(pt.x,pt.y); });
-      ctx.stroke();
+      ctx.stroke(); ctx.restore();
       const last = ll2px(missionWps[missionWps.length-1].lat, missionWps[missionWps.length-1].lon, cla, clo, w, h);
       const retPt = (missionLoop && missionWps.length>1) ? missionWps[0] : (missionRth && homePt ? homePt : null);
       if(retPt){
         const rp = ll2px(retPt.lat, retPt.lon, cla, clo, w, h);
-        ctx.save(); ctx.setLineDash([4,4]); ctx.strokeStyle = missionLoop ? '#2CE0FF' : '#34E8B6';
+        ctx.save(); ctx.setLineDash([4,4]); ctx.strokeStyle = missionLoop ? '#F2541B' : '#B7D3A8';
         ctx.beginPath(); ctx.moveTo(last.x,last.y); ctx.lineTo(rp.x,rp.y); ctx.stroke(); ctx.restore();
       }
     }
@@ -1631,44 +2306,44 @@ function renderRadar(){
       const pt=ll2px(wp.lat,wp.lon,cla,clo,w,h);
       const isTarget = !!lastTlm.mission_active && i === (lastTlm.wp_idx||0);
       if(i===inspIdx || isTarget){
-        ctx.strokeStyle = i===inspIdx ? '#2CE0FF' : '#10D9A0'; ctx.lineWidth=2;
+        ctx.strokeStyle = isTarget ? '#B7D3A8' : '#FFFBF7'; ctx.lineWidth=1.8;
         ctx.beginPath(); ctx.arc(pt.x, pt.y, 11, 0, Math.PI*2); ctx.stroke();
       }
-      ctx.fillStyle = isTarget ? '#10D9A0' : '#F59E0B';
+      ctx.fillStyle = isTarget ? '#2E9B52' : '#F2541B';
       ctx.beginPath(); ctx.arc(pt.x,pt.y,6.5,0,Math.PI*2); ctx.fill();
-      ctx.fillStyle='#030A16'; ctx.font='bold 8px sans-serif'; ctx.textAlign='center';
+      ctx.fillStyle='#FFFBF7'; ctx.font='bold 8px "IBM Plex Mono",monospace'; ctx.textAlign='center';
       ctx.fillText(String(i+1), pt.x, pt.y+3);
-      ctx.textAlign='start'; ctx.fillStyle='#FDE68A'; ctx.font='9px monospace';
+      ctx.textAlign='start'; ctx.fillStyle='#F2F0EA'; ctx.font='9px "IBM Plex Mono",monospace';
       ctx.fillText('W'+(i+1), pt.x+9, pt.y+3);
     });
   }
 
   if(homePt){
     const hp=ll2px(homePt.lat,homePt.lon,cla,clo,w,h);
-    ctx.fillStyle='#EF4444'; ctx.beginPath(); ctx.arc(hp.x,hp.y,6,0,Math.PI*2); ctx.fill();
-    ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.stroke();
-    ctx.fillStyle='#FCA5A5'; ctx.font='bold 9px monospace'; ctx.fillText('HOME',hp.x+8,hp.y+3);
+    ctx.fillStyle='#D63A2E'; ctx.beginPath(); ctx.arc(hp.x,hp.y,6,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#FFFBF7'; ctx.lineWidth=1.5; ctx.stroke();
+    ctx.fillStyle='#FFFBF7'; ctx.font='bold 9px "IBM Plex Mono",monospace'; ctx.fillText('HOME',hp.x+8,hp.y+3);
   }
   if(vessel){
     const vp=ll2px(vessel.lat,vessel.lon,cla,clo,w,h);
     const rad=(vessel.heading||0)*Math.PI/180;
     ctx.save(); ctx.translate(vp.x,vp.y); ctx.rotate(rad);
-    // Forward heading sightline + arrow
-    ctx.strokeStyle='rgba(44,224,255,.75)'; ctx.lineWidth=1.6; ctx.setLineDash([4,4]);
+    // Forward heading sightline
+    ctx.strokeStyle='rgba(183,211,168,0.75)'; ctx.lineWidth=1.6; ctx.setLineDash([4,4]);
     ctx.beginPath(); ctx.moveTo(0,-14); ctx.lineTo(0,-54); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle='#2CE0FF';
+    ctx.fillStyle='#B7D3A8';
     ctx.beginPath(); ctx.moveTo(0,-24); ctx.lineTo(4,-17); ctx.lineTo(-4,-17); ctx.closePath(); ctx.fill();
-    // Top-down tapered boat hull with flat stern
-    ctx.fillStyle='#005BB5'; ctx.strokeStyle='#2CE0FF'; ctx.lineWidth=2;
+    // Machined hull silhouette
+    ctx.fillStyle='#1B1E1A'; ctx.strokeStyle='#B7D3A8'; ctx.lineWidth=2;
     ctx.beginPath();
     ctx.moveTo(0,-15); ctx.lineTo(8,-4); ctx.lineTo(7,12); ctx.lineTo(-7,12); ctx.lineTo(-8,-4);
     ctx.closePath(); ctx.fill(); ctx.stroke();
-    // Bright bow nose & center deck line
-    ctx.fillStyle='#FFFFFF';
+    // Signal Orange bow nose
+    ctx.fillStyle='#F2541B';
     ctx.beginPath(); ctx.moveTo(0,-15); ctx.lineTo(4,-7); ctx.lineTo(-4,-7); ctx.closePath(); ctx.fill();
-    // Port (red) / Starboard (green) stern accents
-    ctx.fillStyle='#EF4444'; ctx.fillRect(-6,9,4,3);
-    ctx.fillStyle='#10D9A0'; ctx.fillRect(2,9,4,3);
+    // Port / Starboard lamps
+    ctx.fillStyle='#D63A2E'; ctx.fillRect(-6,9,4,3);
+    ctx.fillStyle='#2E9B52'; ctx.fillRect(2,9,4,3);
     ctx.restore();
   }
 }
@@ -1770,7 +2445,9 @@ function switchToRadar(msg){
   const fb=document.getElementById('fab-layer');
   const mEl=document.getElementById('leaflet-map');
   const rEl=document.getElementById('radar-canvas');
+  const subLbl=document.getElementById('vp-sub-lbl');
   if(fb) fb.innerText='R';
+  if(subLbl && curView==='map') subLbl.innerText='RADAR';
   if(mEl) mEl.style.display='none';
   if(rEl) rEl.style.display='block';
   resizeRadar();
@@ -1816,6 +2493,8 @@ function toggleLayer(){
   if(!lMap) initLeaflet();
   const setLyr = (name, lbl, addLyr) => {
     userManuallyChoseMap=true; userChoseRadar=false; curLayer=name; fb.innerText=lbl;
+    const subLbl=document.getElementById('vp-sub-lbl');
+    if(subLbl && curView==='map') subLbl.innerText = name.toUpperCase();
     tileErrCount=0; tileLoadedOk=false;
     rEl.style.display='none'; mEl.style.display='block';
     if(lMap){
@@ -1837,6 +2516,8 @@ function onLeafletReady(){
   curLayer='ghyb';
   tileErrCount=0; tileLoadedOk=false;
   document.getElementById('fab-layer').innerText='G';
+  const subLbl=document.getElementById('vp-sub-lbl');
+  if(subLbl && curView==='map') subLbl.innerText='GHYB';
   document.getElementById('radar-canvas').style.display='none';
   document.getElementById('leaflet-map').style.display='block';
   initLeaflet();
@@ -1866,10 +2547,10 @@ function initLeaflet(){
     };
     [gHyb,gSat,gMap,osmLyr].forEach(ly=>{ ly.on('tileload', onTileOk); ly.on('tileerror', onTileErr); });
     lMap = L.map('leaflet-map',{center:[25.297,83.106],zoom:16,maxZoom:21,zoomControl:false,attributionControl:false,layers:[gHyb]});
-    lLine    = L.polyline([],{color:'#14C8F7',weight:3.5,opacity:.95}).addTo(lMap);
-    lRoute   = L.polyline([],{color:'#FBBF24',weight:2.5,opacity:.9}).addTo(lMap);
-    lRetLine = L.polyline([],{color:'#34E8B6',weight:2,dashArray:'5,5',opacity:.8}).addTo(lMap);
-    lHdgRay  = L.polyline([],{color:'#2CE0FF',weight:2.2,dashArray:'5,5',opacity:.85}).addTo(lMap);
+    lLine    = L.polyline([],{color:'#B7D3A8',weight:2.5,dashArray:'4,5',opacity:.8}).addTo(lMap);
+    lRoute   = L.polyline([],{color:'#F2541B',weight:2.5,dashArray:'6,6',opacity:.85}).addTo(lMap);
+    lRetLine = L.polyline([],{color:'#2E9B52',weight:2,dashArray:'5,5',opacity:.85}).addTo(lMap);
+    lHdgRay  = L.polyline([],{color:'#B7D3A8',weight:2.2,dashArray:'5,5',opacity:.9}).addTo(lMap);
     lWps     = L.layerGroup().addTo(lMap);
     lMap.on('click',(e)=>{
       if(!wpTapMode){ if(inspIdx>=0) closeWpInspect(); return; }
@@ -1881,9 +2562,7 @@ function initLeaflet(){
 function updateLeaflet(){
   if(!lMap) return;
   if(trail.length>0) lLine.setLatLngs(trail.map(p=>[p.lat,p.lon]));
-  if(lRoute){
-    lRoute.setLatLngs(missionWps.map(w=>[w.lat,w.lon]));
-  }
+  if(lRoute) lRoute.setLatLngs(missionWps.map(w=>[w.lat,w.lon]));
   if(lRetLine){
     if(missionWps.length>1 && missionLoop){
       lRetLine.setLatLngs([[missionWps[missionWps.length-1].lat,missionWps[missionWps.length-1].lon],[missionWps[0].lat,missionWps[0].lon]]);
@@ -1895,8 +2574,8 @@ function updateLeaflet(){
     lWps.clearLayers();
     missionWps.forEach((wp,i)=>{
       const isTgt = !!lastTlm.mission_active && i === (lastTlm.wp_idx||0);
-      const bg = i===inspIdx ? '#2CE0FF' : (isTgt ? '#10D9A0' : '#F59E0B');
-      const ic = L.divIcon({className:'',html:`<div style="background:${bg};color:#030A16;border:2px solid #fff;border-radius:50%;width:22px;height:22px;font-size:10px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,.6);">${i+1}</div>`,iconSize:[22,22],iconAnchor:[11,11]});
+      const bg = i===inspIdx ? '#181816' : (isTgt ? '#2E9B52' : '#F2541B');
+      const ic = L.divIcon({className:'',html:`<div style="background:${bg};color:#FFFBF7;border:2px solid #FFFBF7;border-radius:50%;width:22px;height:22px;font-size:10px;font-weight:700;font-family:monospace;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,.5);">${i+1}</div>`,iconSize:[22,22],iconAnchor:[11,11]});
       const mk = L.marker([wp.lat,wp.lon],{icon:ic,draggable:true}).addTo(lWps);
       mk.on('click', (ev)=>{ L.DomEvent.stopPropagation(ev); showWpInspect(i); });
       mk.on('dragend', (ev)=>{ const p = ev.target.getLatLng(); missionWps[i] = {lat:Number(p.lat.toFixed(7)), lon:Number(p.lng.toFixed(7))}; updateWpUi(); });
@@ -1904,13 +2583,13 @@ function updateLeaflet(){
   }
   if(lastTlm.fence_active && homePt){
     const fR = Math.max(10, parseFloat(document.getElementById('in-fence-r').value || '60'));
-    const col = lastTlm.fence_breach ? '#EF4444' : '#F59E0B';
-    if(!lFence) lFence = L.circle([homePt.lat,homePt.lon],{radius:fR,color:col,weight:1.5,dashArray:'5,5',fillOpacity:.04}).addTo(lMap);
+    const col = lastTlm.fence_breach ? '#D63A2E' : '#E08A0D';
+    if(!lFence) lFence = L.circle([homePt.lat,homePt.lon],{radius:fR,color:col,weight:1.5,dashArray:'5,5',fillOpacity:.05}).addTo(lMap);
     else { lFence.setLatLng([homePt.lat,homePt.lon]); lFence.setRadius(fR); lFence.setStyle({color:col}); }
   } else if(lFence){ lMap.removeLayer(lFence); lFence = null; }
   if((lastTlm.orbit_active || lastTlm.extra_mode==='orbit') && (orbitPt || homePt || vessel)){
     const oc = orbitPt || homePt || vessel;
-    if(!lOrbit) lOrbit = L.circle([oc.lat,oc.lon],{radius:orbitRadM,color:'#2CE0FF',weight:1.5,dashArray:'4,4',fillOpacity:.05}).addTo(lMap);
+    if(!lOrbit) lOrbit = L.circle([oc.lat,oc.lon],{radius:orbitRadM,color:'#B7D3A8',weight:1.5,dashArray:'4,4',fillOpacity:.05}).addTo(lMap);
     else { lOrbit.setLatLng([oc.lat,oc.lon]); lOrbit.setRadius(orbitRadM); }
   } else if(lOrbit){ lMap.removeLayer(lOrbit); lOrbit = null; }
 
@@ -1920,14 +2599,14 @@ function updateLeaflet(){
     const dLat = (25.0 * Math.cos(hRad)) / 111132.0;
     const dLon = (25.0 * Math.sin(hRad)) / (111320.0 * Math.max(0.01, Math.cos(vessel.lat * Math.PI / 180)));
     if(lHdgRay) lHdgRay.setLatLngs([[vessel.lat, vessel.lon], [vessel.lat + dLat, vessel.lon + dLon]]);
-    const boatSvg = `<svg width="38" height="38" viewBox="0 0 38 38" style="transform:rotate(${h}deg);filter:drop-shadow(0 0 6px rgba(44,224,255,.75));"><line x1="19" y1="10" x2="19" y2="2" stroke="#2CE0FF" stroke-width="2.2" stroke-linecap="round"/><polygon points="15,7 19,1 23,7" fill="#FFFFFF"/><path d="M19 8 L27 19 L25 32 L13 32 L11 19 Z" fill="#0066CC" stroke="#2CE0FF" stroke-width="2" stroke-linejoin="round"/><polygon points="19,8 23,16 15,16" fill="#FFFFFF" opacity="0.9"/><rect x="13" y="29" width="4" height="3" rx="1" fill="#EF4444"/><rect x="21" y="29" width="4" height="3" rx="1" fill="#10D9A0"/></svg>`;
+    const boatSvg = `<svg width="38" height="38" viewBox="0 0 38 38" style="transform:rotate(${h}deg);filter:drop-shadow(0 2px 4px rgba(0,0,0,.55));"><line x1="19" y1="10" x2="19" y2="2" stroke="#B7D3A8" stroke-width="2.2" stroke-linecap="round"/><polygon points="15,7 19,1 23,7" fill="#FFFBF7"/><path d="M19 8 L27 19 L25 32 L13 32 L11 19 Z" fill="#1B1E1A" stroke="#B7D3A8" stroke-width="2" stroke-linejoin="round"/><polygon points="19,8 23,16 15,16" fill="#F2541B"/><rect x="13" y="29" width="4" height="3" rx="1" fill="#D63A2E"/><rect x="21" y="29" width="4" height="3" rx="1" fill="#2E9B52"/></svg>`;
     const icon = L.divIcon({className:'',html:boatSvg,iconSize:[38,38],iconAnchor:[19,19]});
     if(!lBoat) lBoat = L.marker([vessel.lat,vessel.lon],{icon}).addTo(lMap);
     else { lBoat.setLatLng([vessel.lat,vessel.lon]); lBoat.setIcon(icon); }
   }
   if(homePt){
     if(!lHome){
-      const hi = L.divIcon({className:'',html:`<div style="background:#EF4444;color:#fff;border-radius:50%;width:18px;height:18px;border:2px solid #fff;font-size:10px;font-weight:900;display:flex;align-items:center;justify-content:center;">H</div>`,iconSize:[18,18],iconAnchor:[9,9]});
+      const hi = L.divIcon({className:'',html:`<div style="background:#D63A2E;color:#FFFBF7;border-radius:50%;width:18px;height:18px;border:2px solid #FFFBF7;font-size:10px;font-weight:700;font-family:monospace;display:flex;align-items:center;justify-content:center;">H</div>`,iconSize:[18,18],iconAnchor:[9,9]});
       lHome = L.marker([homePt.lat,homePt.lon],{icon:hi}).addTo(lMap);
     } else lHome.setLatLng([homePt.lat,homePt.lon]);
   }
@@ -1941,6 +2620,7 @@ setInterval(()=>{
 
 window.addEventListener('DOMContentLoaded',()=>{
   switchToRadar();
+  startMatrixLoop();
   if(typeof requestAnimationFrame==='function') requestAnimationFrame(resizeRadar);
   setTimeout(resizeRadar, 120);
   refreshPresetSelect(); connectWs(); renderIdleHud();

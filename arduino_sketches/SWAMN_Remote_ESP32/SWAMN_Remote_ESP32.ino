@@ -213,7 +213,7 @@ bool jsonGetNum(const char *json, const char *key, double &outVal) {
   if (*v == '"') v++;
   char *endp = nullptr;
   double d = strtod(v, &endp);
-  if (endp == v) return false;
+  if (endp == v || !isfinite(d)) return false;
   outVal = d;
   return true;
 }
@@ -236,7 +236,7 @@ inline uint32_t driveMinIntervalMs() {
 }
 
 inline uint32_t reliableRetryMs() {
-  return (activeLink == SWAMN_LINK_LORA) ? 500UL : 160UL;
+  return (activeLink == SWAMN_LINK_LORA) ? 700UL : 160UL;
 }
 
 inline bool loraQuietForTx(uint32_t now, uint32_t minRxQuietMs = 60UL, uint32_t minTxSpaceMs = 90UL) {
@@ -471,10 +471,16 @@ void enqueueModeCmd(uint8_t modeCmd, double latDeg, double lonDeg, uint16_t para
   enqueueReliable(PKT_MODE, &m, sizeof(m));
 }
 
+inline double safeFinite(double v, double fallback = 0.0) {
+  return isfinite(v) ? v : fallback;
+}
+
 void sendStopEstop() {
   clearReliableQueue();
-  estopLatched  = true;
-  lastCommandMs = millis();
+  estopLatched           = true;
+  pendingZeroDrive       = false;
+  pendingZeroConfirmLeft = 0;
+  lastCommandMs          = millis();
   DrivePayload d = {0, 0, 1};
   relCur.type = PKT_DRIVE;
   relCur.len  = sizeof(d);
@@ -486,6 +492,33 @@ void sendStopEstop() {
   lastDriveActive = false;
   sendFrameWithSeq(relCur.type, relCurSeq, relCur.payload, relCur.len);
   Serial.println("[SAFETY] ALL-STOP / E-STOP dispatched to boat.");
+}
+
+void abortQueuedMission(bool dropClear = false) {
+  // Drop remaining queued PKT_WAYPOINT_ADD / MODE_CMD_MISSION (and optionally WP_CLEAR)
+  // items so a partial or replaced mission is not streamed out of order.
+  ReliableCmd kept[REL_QUEUE_CAP];
+  uint8_t keptCount = 0;
+  while (relTail != relHead) {
+    ReliableCmd item = relQueue[relTail];
+    relTail = (uint8_t)((relTail + 1) % REL_QUEUE_CAP);
+    bool isWp  = (item.type == PKT_WAYPOINT_ADD);
+    bool isMis = false;
+    if (item.type == PKT_MODE && item.len >= sizeof(ModePayload)) {
+      ModePayload m;
+      memcpy(&m, item.payload, sizeof(m));
+      isMis = (m.mode == MODE_CMD_MISSION) || (dropClear && m.mode == MODE_CMD_WP_CLEAR);
+    }
+    if (!isWp && !isMis && keptCount < REL_QUEUE_CAP - 1) {
+      kept[keptCount++] = item;
+    }
+  }
+  relHead = 0;
+  relTail = 0;
+  for (uint8_t i = 0; i < keptCount; i++) {
+    relQueue[relHead] = kept[i];
+    relHead = (uint8_t)((relHead + 1) % REL_QUEUE_CAP);
+  }
 }
 
 void serviceReliableQueue() {
@@ -500,8 +533,33 @@ void serviceReliableQueue() {
           dbgTxRel++;
         }
       } else {
+        uint8_t timedOutType = relCur.type;
+        uint8_t timedOutMode = 0xFF;
+        int     timedOutWpIdx = -1;
+        if (timedOutType == PKT_MODE && relCur.len >= sizeof(ModePayload)) {
+          ModePayload m;
+          memcpy(&m, relCur.payload, sizeof(m));
+          timedOutMode = m.mode;
+        } else if (timedOutType == PKT_WAYPOINT_ADD && relCur.len >= sizeof(WaypointPayload)) {
+          WaypointPayload wp;
+          memcpy(&wp, relCur.payload, sizeof(wp));
+          timedOutWpIdx = (int)wp.index;
+        }
         relInFlight = false;
         errLed.triggerTransient(ERR_REL_CMD_TIMEOUT, now);
+        if (timedOutType == PKT_WAYPOINT_ADD) {
+          abortQueuedMission();
+          char buf[128];
+          snprintf(buf, sizeof(buf),
+                   "{\"event\":\"cmd_timeout\",\"cmd\":\"waypoint\",\"idx\":%d,\"total\":%u}",
+                   timedOutWpIdx, (unsigned)cachedWpCount);
+          wsServer.broadcastText(buf);
+        } else if (timedOutType == PKT_MODE && timedOutMode == MODE_CMD_MISSION) {
+          wsServer.broadcastText("{\"event\":\"cmd_timeout\",\"cmd\":\"mission\"}");
+        } else if (timedOutType == PKT_MODE && timedOutMode == MODE_CMD_WP_CLEAR) {
+          abortQueuedMission();
+          wsServer.broadcastText("{\"event\":\"cmd_timeout\",\"cmd\":\"wp_clear\"}");
+        }
       }
     }
   }
@@ -794,11 +852,58 @@ void handleBoatPacket() {
         dbgLastCalAckStatus = ack.status;
         dbgLastCalAckVal    = ack.value;
       }
+      const char *ackMode = "mode";
+      bool wasMissionStart = false;
+      bool wasMatched = false;
       if (relInFlight && ack.ack_seq == relCurSeq && ack.ack_type == relCur.type) {
+        wasMatched = true;
+        if (relCur.type == PKT_MODE && relCur.len >= sizeof(ModePayload)) {
+          ModePayload m;
+          memcpy(&m, relCur.payload, sizeof(m));
+          switch (m.mode) {
+            case MODE_CMD_RTH:          ackMode = "rth"; break;
+            case MODE_CMD_LOITER:       ackMode = "loiter"; break;
+            case MODE_CMD_MISSION:      ackMode = "mission"; wasMissionStart = true; break;
+            case MODE_CMD_SETHOME_CUR:
+            case MODE_CMD_SETHOME_LL:   ackMode = "sethome"; break;
+            case MODE_CMD_FENCE_SET:    ackMode = "fence_on"; break;
+            case MODE_CMD_HEADING_HOLD: ackMode = "hdg_hold"; break;
+            case MODE_CMD_CRUISE_FWD:   ackMode = "cruise"; break;
+            case MODE_CMD_ORBIT:        ackMode = "orbit"; break;
+            default:                    ackMode = "mode"; break;
+          }
+        }
         relInFlight = false;
       }
       if (ack.status != 0) {
         errLed.triggerTransient(ERR_CMD_REJECTED, millis());
+        if (ack.ack_type == PKT_WAYPOINT_ADD) {
+          abortQueuedMission();
+          char errBuf[128];
+          snprintf(errBuf, sizeof(errBuf),
+                   "{\"event\":\"cmd_rejected\",\"cmd\":\"waypoint\",\"status\":%u,\"idx\":%ld}",
+                   (unsigned)ack.status, (long)ack.value);
+          wsServer.broadcastText(errBuf);
+        } else if (ack.ack_type == PKT_MODE) {
+          bool hSet = ((lastTlm.flags & TLM_FLAG_HOME_SET) != 0) || (lastHome.home_set != 0);
+          bool fOk  = (lastTlm.flags & TLM_FLAG_GPS_FIX) != 0;
+          bool cOk  = (lastTlm.flags & TLM_FLAG_COMPASS_OK) != 0;
+          char errBuf[176];
+          snprintf(errBuf, sizeof(errBuf),
+                   "{\"event\":\"cmd_rejected\",\"cmd\":\"%s\",\"status\":%u,\"home_set\":%s,\"fix\":%s,\"compass_ok\":%s}",
+                   ackMode,
+                   (unsigned)ack.status,
+                   hSet ? "true" : "false",
+                   fOk  ? "true" : "false",
+                   cOk  ? "true" : "false");
+          wsServer.broadcastText(errBuf);
+        }
+      } else if (wasMatched && wasMissionStart) {
+        char okBuf[96];
+        snprintf(okBuf, sizeof(okBuf),
+                 "{\"event\":\"mission_started\",\"total\":%u}",
+                 (unsigned)cachedWpCount);
+        wsServer.broadcastText(okBuf);
       }
       if (ack.ack_type == PKT_LINK_CFG && pendingLinkTarget != 0) {
         if (ack.status == 0) {
@@ -1118,6 +1223,7 @@ void onWsMessage(uint8_t clientIdx, const char *msg) {
     uint8_t count = 0;
     if (!parseWaypointArray(msg, lats, lons, MAX_WAYPOINTS, count) || count == 0) {
       errLed.triggerTransient(ERR_WS_JSON_INVALID, millis());
+      wsServer.broadcastText("{\"event\":\"cmd_rejected\",\"cmd\":\"mission\",\"status\":1}");
       return;
     }
 
@@ -1125,6 +1231,8 @@ void onWsMessage(uint8_t clientIdx, const char *msg) {
     jsonGetBoolInt(msg, "rth_end", rthEnd);
     jsonGetBoolInt(msg, "loop", loop);
 
+    // Replace any pending mission upload cleanly so double-taps cannot overflow REL_QUEUE_CAP
+    abortQueuedMission(true);
     queueWaypointClear();
     queueWaypointSet(lats, lons, count);
     uint16_t flagsParam = (uint16_t)(0x04 | 0x08 | (rthEnd ? 0x01 : 0x00) | (loop ? 0x02 : 0x00));
@@ -1157,7 +1265,7 @@ bool httpGetNum(const char *key, double &outVal) {
     if (s.length() > 0) {
       char *endp = nullptr;
       double d = strtod(s.c_str(), &endp);
-      if (endp != s.c_str()) {
+      if (endp != s.c_str() && isfinite(d)) {
         outVal = d;
         return true;
       }
@@ -1305,26 +1413,26 @@ void handleApiRthCancel() {
 }
 
 void handleApiHomeSet() {
-  double lat = httpServer.hasArg("lat") ? httpServer.arg("lat").toDouble() : 0.0;
-  double lon = httpServer.hasArg("lon") ? httpServer.arg("lon").toDouble() : 0.0;
-  bool hasLL = (fabs(lat) > 0.0001 || fabs(lon) > 0.0001);
+  double lat = safeFinite(httpServer.hasArg("lat") ? httpServer.arg("lat").toDouble() : 0.0);
+  double lon = safeFinite(httpServer.hasArg("lon") ? httpServer.arg("lon").toDouble() : 0.0);
+  bool hasLL = (fabs(lat) <= 90.0 && fabs(lon) <= 180.0 && (fabs(lat) > 0.0001 || fabs(lon) > 0.0001));
   enqueueModeCmd(hasLL ? MODE_CMD_SETHOME_LL : MODE_CMD_SETHOME_CUR, lat, lon, 0, 0, false);
   sendHttpJson("{\"ok\":true}");
 }
 
 void handleApiLoiter() {
-  double lat = httpServer.hasArg("lat") ? httpServer.arg("lat").toDouble() : 0.0;
-  double lon = httpServer.hasArg("lon") ? httpServer.arg("lon").toDouble() : 0.0;
-  float  rad = httpServer.hasArg("radius") ? httpServer.arg("radius").toFloat() : 2.0f;
+  double lat = safeFinite(httpServer.hasArg("lat") ? httpServer.arg("lat").toDouble() : 0.0);
+  double lon = safeFinite(httpServer.hasArg("lon") ? httpServer.arg("lon").toDouble() : 0.0);
+  float  rad = (float)safeFinite(httpServer.hasArg("radius") ? httpServer.arg("radius").toDouble() : 2.0, 2.0);
   uint16_t rM = (uint16_t)constrain((long)lround(rad > 0.0f ? rad : 2.0f), 1L, 500L);
   enqueueModeCmd(MODE_CMD_LOITER, lat, lon, rM, 0, false);
   sendHttpJson("{\"ok\":true}");
 }
 
 void handleApiFenceSet() {
-  double lat = httpServer.hasArg("lat") ? httpServer.arg("lat").toDouble() : 0.0;
-  double lon = httpServer.hasArg("lon") ? httpServer.arg("lon").toDouble() : 0.0;
-  float  rad = httpServer.hasArg("radius") ? httpServer.arg("radius").toFloat() : 60.0f;
+  double lat = safeFinite(httpServer.hasArg("lat") ? httpServer.arg("lat").toDouble() : 0.0);
+  double lon = safeFinite(httpServer.hasArg("lon") ? httpServer.arg("lon").toDouble() : 0.0);
+  float  rad = (float)safeFinite(httpServer.hasArg("radius") ? httpServer.arg("radius").toDouble() : 60.0, 60.0);
   uint16_t rM = (uint16_t)constrain((long)lround(rad > 0.0f ? rad : 60.0f), 5L, 5000L);
   enqueueModeCmd(MODE_CMD_FENCE_SET, lat, lon, rM, 0, false);
   sendHttpJson("{\"ok\":true}");
@@ -1349,8 +1457,13 @@ void handleApiWpAdd() {
   int total = httpServer.hasArg("total") ? httpServer.arg("total").toInt() : 0;
   double lat = httpServer.arg("lat").toDouble();
   double lon = httpServer.arg("lon").toDouble();
-  if (idx < 0 || idx >= MAX_WAYPOINTS || total < 0 || total > MAX_WAYPOINTS) {
+  if (idx < 0 || idx >= MAX_WAYPOINTS || total < 0 || total > MAX_WAYPOINTS || (total > 0 && idx >= total)) {
     sendHttpJson("{\"ok\":false,\"error\":\"index out of range\"}", 400);
+    return;
+  }
+  if (!isfinite(lat) || !isfinite(lon) || fabs(lat) > 90.0 || fabs(lon) > 180.0 ||
+      (fabs(lat) < 0.0001 && fabs(lon) < 0.0001)) {
+    sendHttpJson("{\"ok\":false,\"error\":\"invalid lat/lon\"}", 400);
     return;
   }
   WaypointPayload wp = {};
@@ -1404,6 +1517,12 @@ void handleApiCompassCal() {
     if (linkOk) {
       uint32_t t0 = millis();
       while ((millis() - t0) < 500UL) {
+        if (digitalRead(ESTOP_BTN_PIN) == LOW) {
+          estopBtnPrev   = true;
+          estopBtnLastMs = millis();
+          sendStopEstop();
+          break;
+        }
         pollRadioRx();
         serviceReliableQueue();
         if (!gotAck && dbgRxAck != prevAck && dbgLastAckType == PKT_COMPASS_CAL) {
@@ -1504,9 +1623,9 @@ void handleApiCruise() {
 }
 
 void handleApiOrbit() {
-  double lat = httpServer.hasArg("lat") ? httpServer.arg("lat").toDouble() : 0.0;
-  double lon = httpServer.hasArg("lon") ? httpServer.arg("lon").toDouble() : 0.0;
-  float  rad = httpServer.hasArg("radius") ? httpServer.arg("radius").toFloat() : 12.0f;
+  double lat = safeFinite(httpServer.hasArg("lat") ? httpServer.arg("lat").toDouble() : 0.0);
+  double lon = safeFinite(httpServer.hasArg("lon") ? httpServer.arg("lon").toDouble() : 0.0);
+  float  rad = (float)safeFinite(httpServer.hasArg("radius") ? httpServer.arg("radius").toDouble() : 12.0, 12.0);
   uint16_t rM = (uint16_t)constrain((long)lround(rad > 0.0f ? rad : 12.0f), 2L, 500L);
   enqueueModeCmd(MODE_CMD_ORBIT, lat, lon, rM, 0, false);
   sendHttpJson("{\"ok\":true}");
@@ -1666,6 +1785,7 @@ void handlePcWaypointsPost() {
     sendHttpJson("{\"ok\":false,\"error\":\"invalid waypoints payload\"}", 400);
     return;
   }
+  abortQueuedMission(true);
   queueWaypointClear();
   if (count > 0) {
     queueWaypointSet(lats, lons, count);
@@ -1687,6 +1807,7 @@ void handlePcPatrol() {
     double lons[MAX_WAYPOINTS];
     uint8_t parsedCount = 0;
     if (parseWaypointArray(httpServer.arg("plain").c_str(), lats, lons, MAX_WAYPOINTS, parsedCount) && parsedCount > 0) {
+      abortQueuedMission(true);
       queueWaypointClear();
       queueWaypointSet(lats, lons, parsedCount);
       count = parsedCount;
@@ -2282,7 +2403,7 @@ void loop() {
   serviceReliableQueue();
 
   if (pendingZeroDrive) {
-    if (loraQuietForTx(now, 30UL, 60UL)) {
+    if (!relInFlight && relHead == relTail && loraQuietForTx(now, 30UL, 60UL)) {
       DrivePayload d = {0, 0, 0};
       if (sendPacketImmediate(PKT_DRIVE, &d, sizeof(d))) {
         lastDriveActive        = false;
@@ -2293,7 +2414,8 @@ void loop() {
       }
     }
   } else if (pendingZeroConfirmLeft > 0 && (int32_t)(now - zeroConfirmAtMs) >= 0) {
-    if (lastDriveActive) {
+    if (lastDriveActive || relInFlight || relHead != relTail) {
+      // Do not advance remoteTxSeq with redundant zero-confirm during an active reliable upload
       pendingZeroConfirmLeft = 0;
     } else if (loraQuietForTx(now, 30UL, 60UL)) {
       DrivePayload d = {0, 0, 0};

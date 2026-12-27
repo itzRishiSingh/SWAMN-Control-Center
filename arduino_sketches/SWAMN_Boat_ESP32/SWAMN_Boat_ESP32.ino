@@ -43,6 +43,7 @@ uint32_t lastAnyTxMs     = 0;
 uint32_t lastCalSendMs   = 0;
 uint32_t lastFsInfoMs    = 0;
 uint32_t lastLedMs       = 0;
+uint32_t wpUploadQuietUntilMs = 0;
 bool     ledState        = false;
 
 // Track last ACK for duplicate retries
@@ -369,16 +370,21 @@ void handleParsedPacket() {
           break;
         case MODE_CMD_SETHOME_CUR:
           if (sensors.isFixValid()) {
-            status = boat.setHome(sensors.smoothLat, sensors.smoothLon) ? 0 : 1;
+            double hLat = (fabs(sensors.smoothLat) > 0.0001) ? sensors.smoothLat : sensors.lat;
+            double hLon = (fabs(sensors.smoothLon) > 0.0001) ? sensors.smoothLon : sensors.lon;
+            bool hasHdg = sensors.compassOk && isfinite(sensors.fusedHeadingDeg);
+            status = boat.setHome(hLat, hLon, hasHdg, sensors.fusedHeadingDeg) ? 0 : 1;
           } else {
             status = 1;
           }
           sendHomeInfo();
           break;
-        case MODE_CMD_SETHOME_LL:
-          status = boat.setHome(mLat, mLon) ? 0 : 1;
+        case MODE_CMD_SETHOME_LL: {
+          bool hasHdg = sensors.compassOk && isfinite(sensors.fusedHeadingDeg);
+          status = boat.setHome(mLat, mLon, hasHdg, sensors.fusedHeadingDeg) ? 0 : 1;
           sendHomeInfo();
           break;
+        }
         case MODE_CMD_FENCE_SET: {
           double curLat = sensors.isFixValid() ? ((fabs(sensors.smoothLat) > 0.0001) ? sensors.smoothLat : sensors.lat) : 0.0;
           double curLon = sensors.isFixValid() ? ((fabs(sensors.smoothLon) > 0.0001) ? sensors.smoothLon : sensors.lon) : 0.0;
@@ -398,6 +404,7 @@ void handleParsedPacket() {
           break;
         case MODE_CMD_WP_CLEAR:
           boat.clearWaypoints();
+          wpUploadQuietUntilMs = millis() + 900UL;
           break;
         case MODE_CMD_REQ_INFO:
           sendHomeInfo();
@@ -447,6 +454,7 @@ void handleParsedPacket() {
       memcpy(&wp, rxParser.pktPayload, sizeof(wp));
       boat.markUserCmd(false);
       bool ok = boat.setWaypoint(wp.index, wp.total, (double)wp.lat_e7 * 1e-7, (double)wp.lon_e7 * 1e-7);
+      wpUploadQuietUntilMs = millis() + 900UL;
       sendAck(rxParser.pktSeq, PKT_WAYPOINT_ADD, ok ? 0 : 1, wp.index);
       break;
     }
@@ -659,12 +667,13 @@ void loop() {
   uint32_t tlmGapMs    = isLora ? 240UL : 60UL;
   bool     loraIdle    = !isLora ||
                          !swamnLoraAuxSeenHigh || (digitalRead(LORA_AUX_PIN) == HIGH);
+  bool     wpQuiet     = isLora && ((int32_t)(wpUploadQuietUntilMs - now) > 0);
 
   // Schedule half-duplex telemetry cleanly in quiet gap after RX when E220 FIFO is idle
-  if (loraIdle && (now - lastTelemetryMs >= tlmInterval) && (now - lastRxAnyMs >= rxQuietMs)) {
+  if (!wpQuiet && loraIdle && (now - lastTelemetryMs >= tlmInterval) && (now - lastRxAnyMs >= rxQuietMs)) {
     lastTelemetryMs = now;
     sendTelemetry();
-  } else if (loraIdle && (now - lastRxAnyMs >= rxQuietMs) && (now - lastTelemetryMs >= tlmGapMs) && (now - lastAnyTxMs >= tlmGapMs)) {
+  } else if (!wpQuiet && loraIdle && (now - lastRxAnyMs >= rxQuietMs) && (now - lastTelemetryMs >= tlmGapMs) && (now - lastAnyTxMs >= tlmGapMs)) {
     // Secondary status frames share quiet gaps without starving primary telemetry
     if (sensors.calSpinActive && (now - lastCalSendMs >= 500)) {
       lastCalSendMs = now;

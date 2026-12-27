@@ -1,10 +1,10 @@
 {
-  "motor_url": "http://192.168.1.10:5001",
-  "net_url": "http://192.168.1.10:5002",
-  "gps_url": "http://192.168.1.10:5003",
-  "camera_url": "http://192.168.1.10:5004",
+  "motor_url": "http://127.0.0.1:55370",
+  "net_url": "",
+  "gps_url": "http://127.0.0.1:55370",
+  "camera_url": "",
   "remote_url": "http://192.168.1.10:5005",
-  "ap_url": "http://192.168.1.10:5006",
+  "ap_url": "http://127.0.0.1:55370",
   "camera_interval_s": 2.0,
   "manual_speed": 40,
   "manual_speed_left": 40,
@@ -15,6 +15,6 @@
   "avoidance_turn_s": 2.5,
   "keyboard_enabled": true,
   "last_path_file": "",
-  "home_lat": 0.0,
-  "home_lon": 0.0
+  "home_lat": 12.9716,
+  "home_lon": 77.5946
 }

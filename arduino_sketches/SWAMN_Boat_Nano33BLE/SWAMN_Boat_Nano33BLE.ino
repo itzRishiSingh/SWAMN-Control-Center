@@ -36,6 +36,7 @@ uint32_t lastCalSendMs   = 0;
 uint32_t lastFsInfoMs    = 0;
 uint32_t lastLedMs       = 0;
 uint32_t lastDriveLedMs  = 0;
+uint32_t wpUploadQuietUntilMs = 0;
 bool     ledState        = false;
 bool     calInfoDirty    = false;
 
@@ -245,9 +246,16 @@ void handleParsedPacket() {
         case MODE_CMD_RTH:
           if (!boat.startRth(FS_REASON_NONE)) status = 1;
           break;
-        case MODE_CMD_LOITER:
-          if (!boat.startLoiter(lat, lon, (float)m.param_m)) status = 1;
+        case MODE_CMD_LOITER: {
+          double curLat = (fabs(sensors.smoothLat) > 0.0001) ? sensors.smoothLat : sensors.lat;
+          double curLon = (fabs(sensors.smoothLon) > 0.0001) ? sensors.smoothLon : sensors.lon;
+          double aLat   = (fabs(lat) > 0.0001 || fabs(lon) > 0.0001)
+                            ? lat : (sensors.isFixValid() ? curLat : 0.0);
+          double aLon   = (fabs(lat) > 0.0001 || fabs(lon) > 0.0001)
+                            ? lon : (sensors.isFixValid() ? curLon : 0.0);
+          if (!boat.startLoiter(aLat, aLon, (float)m.param_m)) status = 1;
           break;
+        }
         case MODE_CMD_MISSION:
           if (m.param_m & 0x0C) {
             boat.setMissionFlags((m.param_m & 0x04) != 0, (m.param_m & 0x01) != 0,
@@ -286,6 +294,7 @@ void handleParsedPacket() {
           break;
         case MODE_CMD_WP_CLEAR:
           boat.clearWaypoints();
+          wpUploadQuietUntilMs = millis() + 900UL;
           break;
         case MODE_CMD_REQ_INFO:
           boat.homeInfoDirty = true;
@@ -347,6 +356,7 @@ void handleParsedPacket() {
       memcpy(&wp, rxParser.pktPayload, sizeof(wp));
       boat.markUserCmd(false);
       bool ok = boat.setWaypoint(wp.index, wp.total, (double)wp.lat_e7 * 1e-7, (double)wp.lon_e7 * 1e-7);
+      wpUploadQuietUntilMs = millis() + 900UL;
       sendAck(rxParser.pktSeq, PKT_WAYPOINT_ADD, ok ? 0 : 1, wp.index);
       break;
     }
@@ -556,7 +566,11 @@ void pollUsbSerialCli() {
 void updateErrorStates(uint32_t now) {
   // Group 1: Safety & Failsafe
   errLed.setPersistent(ERR_ESTOP_LATCHED,   boat.estopLatched);
+#if TILT_SAFETY_ENABLED
   errLed.setPersistent(ERR_TILT_SAFETY,     sensors.tiltAlert);
+#else
+  errLed.setPersistent(ERR_TILT_SAFETY,     false);
+#endif
   errLed.setPersistent(ERR_GEOFENCE_BREACH, boat.fenceBreach);
   errLed.setPersistent(ERR_LOW_BATTERY,
                        (boat.lastFsReason == FS_REASON_LOW_VBAT) || boat.lowVbatAlert);
@@ -569,7 +583,7 @@ void updateErrorStates(uint32_t now) {
   // Group 2: Hardware & Init
   errLed.setPersistent(ERR_IMU_INIT,     !sensors.imuOk);
   errLed.setPersistent(ERR_COMPASS_FAIL, !sensors.compassOk);
-  errLed.setPersistent(ERR_ENV_SENSOR,   !sensors.envOk);
+  errLed.setPersistent(ERR_ENV_SENSOR,   false); // HS3003 humidity/temp disabled
   errLed.setPersistent(ERR_BARO_SENSOR,  !sensors.baroOk);
   errLed.setPersistent(ERR_LORA_HW_FAIL, !swamnE220HwOk());
 
@@ -691,13 +705,14 @@ void loop() {
 
   uint32_t now = millis();
   bool loraIdle = !swamnLoraAuxSeenHigh || (digitalRead(LORA_AUX_PIN) == HIGH);
+  bool wpQuiet  = (int32_t)(wpUploadQuietUntilMs - now) > 0;
 
-  if (loraIdle &&
-      (((now - lastTelemetryMs >= TELEMETRY_LORA_MS) && (now - lastRxAnyMs >= 40UL) && (now - lastAnyTxMs >= 60UL)) ||
-       (now - lastTelemetryMs >= 1000UL))) {
+  if (!wpQuiet && loraIdle &&
+      (((now - lastTelemetryMs >= TELEMETRY_LORA_MS) && (now - lastRxAnyMs >= 100UL) && (now - lastAnyTxMs >= 80UL)) ||
+       (now - lastTelemetryMs >= 1200UL))) {
     lastTelemetryMs = now;
     sendTelemetry();
-  } else if (loraIdle && (now - lastRxAnyMs >= 40UL) && (now - lastTelemetryMs >= 60UL) && (now - lastAnyTxMs >= 60UL)) {
+  } else if (!wpQuiet && loraIdle && (now - lastRxAnyMs >= 100UL) && (now - lastTelemetryMs >= 80UL) && (now - lastAnyTxMs >= 80UL)) {
     if ((sensors.calSpinActive && (now - lastCalSendMs >= 500)) || calInfoDirty) {
       calInfoDirty  = false;
       lastCalSendMs = now;

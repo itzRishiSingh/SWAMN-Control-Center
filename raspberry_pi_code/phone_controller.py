@@ -136,13 +136,13 @@ def _interpret_drive_cmd(l_int, r_int):
     elif l_int > 0 and r_int < 0:
         return "▶ SPIN RIGHT"
     elif l_int > 0 and r_int == 0:
-        return "◂ PIVOT LEFT"
-    elif l_int == 0 and r_int > 0:
         return "▸ PIVOT RIGHT"
+    elif l_int == 0 and r_int > 0:
+        return "◂ PIVOT LEFT"
     elif l_int < 0 and r_int == 0:
-        return "◂ REV-PIVOT-L"
-    else:
         return "▸ REV-PIVOT-R"
+    else:
+        return "◂ REV-PIVOT-L"
 
 _drive_seq_lock = threading.Lock()
 _last_drive_sid = 0
@@ -232,9 +232,13 @@ def api_rth_cancel():
 def api_home_set():
     lat = request.args.get("lat")
     lon = request.args.get("lon")
+    heading = request.args.get("heading")
     params = {}
     if lat and lon:
-        params = {"lat": lat, "lon": lon}
+        params["lat"] = lat
+        params["lon"] = lon
+    if heading is not None and heading != "":
+        params["heading"] = heading
     body = request.get_json(force=True, silent=True) if request.method == "POST" else None
     data, code, ctype = forward_request(
         MOTOR_URL, "/home/set", method=request.method,
@@ -2051,8 +2055,20 @@ HTML_PAGE = """<!DOCTYPE html>
         return;
       }
 
-      let left = (ny + nx * 0.75) * maxSpeed;
-      let right = (ny - nx * 0.75) * maxSpeed;
+      const mag = Math.min(1, Math.hypot(nx, ny));
+      const dir = (Math.abs(ny) < 0.15 || ny >= 0) ? 1 : -1;
+      let left = 0;
+      let right = 0;
+      if (Math.abs(nx) < 0.15) {
+        left = ny * maxSpeed;
+        right = ny * maxSpeed;
+      } else if (nx > 0) {
+        left = dir * mag * maxSpeed;
+        right = 0;
+      } else {
+        left = 0;
+        right = dir * mag * maxSpeed;
+      }
 
       left = Math.max(-100, Math.min(100, left));
       right = Math.max(-100, Math.min(100, right));
@@ -2174,8 +2190,8 @@ HTML_PAGE = """<!DOCTYPE html>
 
     setupDpadBtn('btn-fwd',   () => [maxSpeed, maxSpeed]);
     setupDpadBtn('btn-rev',   () => [-maxSpeed, -maxSpeed]);
-    setupDpadBtn('btn-left',  () => [-maxSpeed, maxSpeed]);
-    setupDpadBtn('btn-right', () => [maxSpeed, -maxSpeed]);
+    setupDpadBtn('btn-left',  () => [0, maxSpeed]);
+    setupDpadBtn('btn-right', () => [maxSpeed, 0]);
     document.getElementById('btn-center-stop').addEventListener('click', () => emergencyStop(true));
 
     function updateSpeed(val) {
@@ -2925,16 +2941,17 @@ HTML_PAGE = """<!DOCTYPE html>
 
         leafletPolyline = L.polyline([], {
           color: '#14C8F7',
-          weight: 4,
-          opacity: 0.95,
+          weight: 2.5,
+          dashArray: '4, 6',
+          opacity: 0.65,
           lineJoin: 'round'
         }).addTo(leafletMapInstance);
 
         leafletWpPolyline = L.polyline([], {
           color: '#2CE0FF',
           weight: 2.5,
-          dashArray: '6, 6',
-          opacity: 0.9
+          dashArray: '6, 8',
+          opacity: 0.75
         }).addTo(leafletMapInstance);
 
         // Tap-to-place Waypoint directly on Leaflet Map
@@ -3692,14 +3709,19 @@ HTML_PAGE = """<!DOCTYPE html>
 
     function setHome() {
       vibrate(40);
-      let url = '/api/home/set';
+      const q = [];
       if (currentVessel && currentVessel.lat && currentVessel.lon) {
-        url += `?lat=${currentVessel.lat}&lon=${currentVessel.lon}`;
+        q.push(`lat=${currentVessel.lat}`, `lon=${currentVessel.lon}`);
       }
+      if (currentVessel && typeof currentVessel.heading === 'number' && isFinite(currentVessel.heading)) {
+        q.push(`heading=${currentVessel.heading.toFixed(1)}`);
+      }
+      const url = q.length ? `/api/home/set?${q.join('&')}` : '/api/home/set';
       fetch(url).then(r => r.json()).then(data => {
         if (data.status === 'ok') {
-          homePoint = { lat: data.lat, lon: data.lon };
-          alert(`Home Saved at (${data.lat}, ${data.lon})`);
+          homePoint = { lat: data.lat, lon: data.lon, heading: data.heading };
+          const hTxt = (typeof data.heading === 'number') ? `, heading ${data.heading.toFixed(1)}°` : '';
+          alert(`Home Saved at (${data.lat}, ${data.lon}${hTxt})`);
           updateLeaflet();
           renderRadar();
         } else {

@@ -259,6 +259,9 @@ public:
 
   bool startHeadingHold(float targetDeg, float speedPct, const SwamnSensors &sensors) {
     if (!sensors.compassOk && !sensors.isFixValid()) return false;
+    if (targetDeg < 0.0f && (!isfinite(sensors.fusedHeadingDeg) || (!sensors.compassOk && sensors.speedKmph <= 1.2f))) {
+      return false;
+    }
     estopLatched   = false;
     holdHeadingDeg = (targetDeg < 0.0f) ? sensors.fusedHeadingDeg
                                         : fmodf(fmodf(targetDeg, 360.0f) + 360.0f, 360.0f);
@@ -273,6 +276,9 @@ public:
 
   bool startCruise(float speedPct, const SwamnSensors &sensors) {
     if (!sensors.compassOk && !sensors.isFixValid()) return false;
+    if (!isfinite(sensors.fusedHeadingDeg) || (!sensors.compassOk && sensors.speedKmph <= 1.2f)) {
+      return false;
+    }
     estopLatched   = false;
     holdHeadingDeg = sensors.fusedHeadingDeg;
     holdSpeedPct   = (speedPct > 0.0f) ? constrain(speedPct, 10.0f, 100.0f) : CRUISE_DEFAULT_SPEED;
@@ -408,9 +414,10 @@ public:
     }
 
     // 2. Smart Auto-Home on solid GNSS fix
+    // Note: UBX-NAV-PVT reports 3D pDOP (gated in sensors) and leaves hdop=0.0f unless GGA arrives.
+    bool hdopOk = (sensors.hdop <= 0.0f) || (sensors.hdop <= AUTO_HOME_MAX_HDOP);
     if ((fsCfg.flags & FS_FLAG_AUTO_HOME) && !homeSet &&
-        sensors.isFixValid() && sensors.sats >= AUTO_HOME_MIN_SATS &&
-        sensors.hdop > 0.0f && sensors.hdop <= AUTO_HOME_MAX_HDOP) {
+        sensors.isFixValid() && sensors.sats >= AUTO_HOME_MIN_SATS && hdopOk) {
       double curLat = (fabs(sensors.smoothLat) > 0.0001) ? sensors.smoothLat : sensors.lat;
       double curLon = (fabs(sensors.smoothLon) > 0.0001) ? sensors.smoothLon : sensors.lon;
       if (setHome(curLat, curLon)) {
@@ -496,6 +503,7 @@ public:
     // 4. Autonomous navigation & geofence loop (4 Hz)
 #if TILT_SAFETY_ENABLED
     if (sensors.tiltAlert && navMode != NAV_MANUAL) {
+      lastNavMs = now;
       leftTarget = rightTarget = 0.0f;
       leftCurrent = rightCurrent = 0.0f;
       applyMotorPwm(0.0f, 0.0f);
@@ -516,6 +524,7 @@ private:
   uint32_t  lastNavMs      = 0;
   uint32_t  lowVbatStartMs = 0;
 
+  uint8_t   preGpsLossReason = FS_REASON_NONE;
   void setFsReason(uint8_t reason) {
     if (lastFsReason != reason) {
       lastFsReason = reason;
@@ -644,26 +653,40 @@ private:
       }
       if (fabsf(err) > 75.0f) {
         navPid.reset();
-        float spin = (err > 0.0f) ? 35.0f : -35.0f;
-        leftTarget  =  spin;
-        rightTarget = -spin;
+        if (err > 0.0f) {
+          leftTarget  = 35.0f;
+          rightTarget = 0.0f;
+        } else {
+          leftTarget  = 0.0f;
+          rightTarget = 35.0f;
+        }
         return;
       }
       float spin = navPid.compute(err, dtSec);
-      leftTarget  = constrain(spin, -100.0f, 100.0f);
-      rightTarget = constrain(-spin, -100.0f, 100.0f);
+      float mag  = constrain(fabsf(spin), 0.0f, 100.0f);
+      if (spin > 0.0f) {
+        leftTarget  = mag;
+        rightTarget = 0.0f;
+      } else {
+        leftTarget  = 0.0f;
+        rightTarget = mag;
+      }
       return;
     }
     if (fabsf(err) > 75.0f) {
       navPid.reset();
-      float spin = (err > 0.0f) ? baseSpeed : -baseSpeed;
-      leftTarget  =  spin;
-      rightTarget = -spin;
+      if (err > 0.0f) {
+        leftTarget  = baseSpeed;
+        rightTarget = 0.0f;
+      } else {
+        leftTarget  = 0.0f;
+        rightTarget = baseSpeed;
+      }
       return;
     }
     float corr  = navPid.compute(err, dtSec) - (lastYawRateDps * GYRO_YAW_DAMP_GAIN);
-    leftTarget  = constrain(baseSpeed + corr, -100.0f, 100.0f);
-    rightTarget = constrain(baseSpeed - corr, -100.0f, 100.0f);
+    leftTarget  = constrain(baseSpeed + corr, 0.0f, 100.0f);
+    rightTarget = constrain(baseSpeed - corr, 0.0f, 100.0f);
   }
 
   void steerToward(double curLat, double curLon, float curHdg,
@@ -705,13 +728,17 @@ private:
                          (sensors.fixesAccepted > 0) && !sensors.isFixValid();
       if (gpsLossHold || (!sensors.compassOk && !sensors.isFixValid()) || !headingUsable) {
         leftTarget = rightTarget = 0.0f;
-        if (gpsLossHold) setFsReason(FS_REASON_GPS_LOSS);
+        if (gpsLossHold && lastFsReason != FS_REASON_GPS_LOSS) {
+          preGpsLossReason = lastFsReason;
+          setFsReason(FS_REASON_GPS_LOSS);
+        }
         navHeadingBlocked = !headingUsable;
         return;
       }
       navHeadingBlocked = false;
       if (lastFsReason == FS_REASON_GPS_LOSS && sensors.isFixValid()) {
-        setFsReason(FS_REASON_NONE);
+        setFsReason(preGpsLossReason);
+        preGpsLossReason = FS_REASON_NONE;
       }
       steerTowardHeading(curHdg, holdHeadingDeg, holdSpeedPct, dtSec);
       return;
@@ -720,11 +747,15 @@ private:
     if (!sensors.isFixValid()) {
       leftTarget = rightTarget = 0.0f;
       navHeadingBlocked = false;
-      setFsReason(FS_REASON_GPS_LOSS);
+      if (lastFsReason != FS_REASON_GPS_LOSS) {
+        preGpsLossReason = lastFsReason;
+        setFsReason(FS_REASON_GPS_LOSS);
+      }
       return;
     }
     if (lastFsReason == FS_REASON_GPS_LOSS) {
-      setFsReason(FS_REASON_NONE);
+      setFsReason(preGpsLossReason);
+      preGpsLossReason = FS_REASON_NONE;
     }
 
     if (!headingUsable) {
@@ -757,6 +788,7 @@ private:
       if (loiterHolding) {
         if (drift > holdExitM) {
           loiterHolding = false;
+          navPid.reset();
         } else {
           leftTarget = rightTarget = 0.0f;
         }

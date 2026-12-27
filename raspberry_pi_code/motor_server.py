@@ -88,6 +88,7 @@ state = {
     'patrol_arrival_radius': 3.0,     # arrival radius in metres
     'home_lat':              None,
     'home_lon':              None,
+    'home_heading':          None,    # compass heading (0-360 deg) captured when Home is set
     'home_set':              False,
     'gps_url':               'http://127.0.0.1:5003',  # same-Pi default
     # Failsafe & useful command configuration
@@ -457,10 +458,12 @@ def load_home() -> None:
                 data = json.load(f)
             h_lat = data.get('lat')
             h_lon = data.get('lon')
+            h_hdg = data.get('heading')
             h_set = bool(data.get('set', False)) and (h_lat is not None and h_lon is not None)
             with state_lock:
                 state['home_lat'] = float(h_lat) if h_lat is not None else None
                 state['home_lon'] = float(h_lon) if h_lon is not None else None
+                state['home_heading'] = (float(h_hdg) % 360.0) if h_hdg is not None else None
                 state['home_set'] = h_set
         except Exception as e:
             print(f"Error loading home: {e}")
@@ -472,6 +475,7 @@ def save_home() -> None:
         data = {
             'lat': state['home_lat'],
             'lon': state['home_lon'],
+            'heading': state['home_heading'],
             'set': state['home_set'],
         }
     try:
@@ -579,6 +583,7 @@ def get_status_json() -> dict:
             "home_set":         state['home_set'],
             "home_lat":         state['home_lat'],
             "home_lon":         state['home_lon'],
+            "home_heading":     state['home_heading'],
             "ip":               get_local_ip(),
             "ms_since_command": ms_since,
             "mock_mode":        MOCK_MODE,
@@ -676,17 +681,22 @@ def _try_auto_home_from_gps(gps_url: str) -> None:
         if not state['auto_home'] or state['home_set']:
             return
     gps = _fetch_gps(gps_url)
-    valid, lat, lon, _ = _extract_valid_gps(gps)
+    valid, lat, lon, hdg = _extract_valid_gps(gps)
     if not valid:
         return
+    hdg_usable = _is_heading_usable(gps)
     with state_lock:
         if state['home_set'] or not state['auto_home']:
             return
         state['home_lat'] = lat
         state['home_lon'] = lon
+        state['home_heading'] = round(hdg % 360.0, 1) if hdg_usable else None
         state['home_set'] = True
     save_home()
-    print(f"[AUTO-HOME] Solid GPS fix acquired — Home automatically saved at {lat:.6f}, {lon:.6f}")
+    print(
+        f"[AUTO-HOME] Solid GPS fix acquired — Home automatically saved at "
+        f"{lat:.6f}, {lon:.6f} (heading={state['home_heading']})"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -824,18 +834,33 @@ def _compute_differential_drive(
     ki: float,
     integral_error: float,
     int_limit: float,
+    allow_reverse: bool = False,
 ) -> tuple[float, float, float]:
-    """Compute (left, right, integral_error) for differential steering.
+    """Compute (left, right, integral_error) for aggressive tank/differential steering.
 
-    When moving forward (base_speed > 0.5) and heading error exceeds 75 deg,
-    resets the PID and pivots in place instead of driving away in a wide arc.
+    When allow_reverse=True and the target is behind the boat (|err| > 125 deg),
+    drives in reverse using the stern heading error so the boat backs straight
+    toward the target to correct its position instead of spinning 180 deg.
+
+    When moving forward (base_speed > 0.5) and heading error exceeds 45 deg
+    (outside the reverse cone), resets the PID and performs an aggressive
+    counter-rotating spin in place (e.g. +50% left, -50% right to turn right).
     """
-    if base_speed > 0.5 and abs(err) > 75.0:
+    if allow_reverse and base_speed > 0.5 and abs(err) > 125.0:
+        rev_err = signed_angle_error(err, 180.0)
+        rev_base = -min(float(base_speed), 45.0)
         if pid is not None:
             pid.reset()
-        spin = min(float(base_speed), 50.0)
-        spin = spin if err > 0.0 else -spin
-        return spin, -spin, 0.0
+        rev_corr = max(-45.0, min(45.0, kp * rev_err))
+        left = max(-100.0, min(100.0, rev_base + rev_corr))
+        right = max(-100.0, min(100.0, rev_base - rev_corr))
+        return left, right, 0.0
+
+    if base_speed > 0.5 and abs(err) > 45.0:
+        if pid is not None:
+            pid.reset()
+        spin = 50.0
+        return (spin, -spin, 0.0) if err > 0.0 else (-spin, spin, 0.0)
 
     if pid is not None:
         correction = pid.compute(err, dt)
@@ -844,11 +869,66 @@ def _compute_differential_drive(
         correction = (kp * err) + (ki * integral_error)
 
     if base_speed <= 0.0:
-        correction = max(-45.0, min(45.0, correction))
+        spin = 50.0 if abs(err) > 15.0 else max(25.0, min(50.0, abs(correction)))
+        return (spin, -spin, integral_error) if err >= 0.0 else (-spin, spin, integral_error)
 
     left = max(-100.0, min(100.0, base_speed + correction))
     right = max(-100.0, min(100.0, base_speed - correction))
     return left, right, integral_error
+
+
+def _turn_to_heading(
+    target_heading: float,
+    gps_url: str,
+    cancel_ev: threading.Event,
+    is_owner_fn,
+    tol_deg: float = 12.0,
+    timeout_s: float = 10.0,
+    spin_pct: float = 50.0,
+    poll_s: float = 0.25,
+    tag: str = "TURN",
+) -> bool:
+    """Stop and counter-rotate in place until facing target_heading (within tol_deg).
+
+    Returns True if aligned within tolerance before timeout/cancellation.
+    """
+    target_heading = float(target_heading) % 360.0
+    _zero_targets_internal()
+    deadline = time.time() + max(1.0, float(timeout_s))
+    print(f"[{tag}] Rotating in place to heading {target_heading:.1f} deg (tol={tol_deg:.1f} deg)...")
+
+    while not cancel_ev.is_set() and is_owner_fn() and time.time() < deadline:
+        cur_hdg = _get_current_heading(gps_url)
+        if cancel_ev.is_set() or not is_owner_fn():
+            break
+        if cur_hdg is None:
+            _zero_targets_internal()
+            cancel_ev.wait(poll_s)
+            continue
+
+        err = signed_angle_error(target_heading, cur_hdg)
+        if abs(err) <= tol_deg:
+            _zero_targets_internal()
+            print(f"[{tag}] Aligned to {cur_hdg:.1f} deg (target {target_heading:.1f} deg, err={err:+.1f} deg).")
+            return True
+
+        spin = float(spin_pct) if abs(err) > 20.0 else max(30.0, min(float(spin_pct), abs(err) * 2.0))
+        left, right = (spin, -spin) if err > 0.0 else (-spin, spin)
+        with state_lock:
+            if cancel_ev.is_set() or not is_owner_fn():
+                break
+            state['left_target']  = left
+            state['right_target'] = right
+
+        if _telemetry:
+            _telemetry.log(tag.lower(), left, right, f'hdg={cur_hdg:.1f}->{target_heading:.1f}')
+
+        cancel_ev.wait(poll_s)
+
+    _zero_targets_internal()
+    if not cancel_ev.is_set() and is_owner_fn():
+        print(f"[{tag}] Turn timeout reached ({timeout_s:.1f}s) — stopping motors.")
+    return False
 
 
 def rth_task(cancel_ev: threading.Event | None = None) -> None:
@@ -872,9 +952,10 @@ def rth_task(cancel_ev: threading.Event | None = None) -> None:
     integral_error = 0.0
 
     with state_lock:
-        target_lat = state['home_lat']
-        target_lon = state['home_lon']
-        gps_url    = state['gps_url']
+        target_lat   = state['home_lat']
+        target_lon   = state['home_lon']
+        home_heading = state['home_heading']
+        gps_url      = state['gps_url']
         state['rth_active'] = True
 
     print(f"RTH Started. Target: {target_lat}, {target_lon}")
@@ -904,7 +985,25 @@ def rth_task(cancel_ev: threading.Event | None = None) -> None:
                 print(f"RTH: Dist={dist:.1f} m  Heading={heading:.1f} deg")
 
                 if dist <= STOP_DISTANCE:
-                    print("RTH: Arrived at home.")
+                    print("RTH: Arrived at home — stopping before heading alignment.")
+                    _zero_targets_internal()
+                    cancel_ev.wait(0.8)
+                    if (
+                        not cancel_ev.is_set()
+                        and rth_thread is my_thread
+                        and home_heading is not None
+                    ):
+                        _turn_to_heading(
+                            home_heading,
+                            gps_url,
+                            cancel_ev,
+                            lambda: rth_thread is my_thread,
+                            tol_deg=8.0,
+                            timeout_s=12.0,
+                            spin_pct=50.0,
+                            poll_s=0.25,
+                            tag="RTH-ALIGN",
+                        )
                     break
 
                 target_bearing = calculate_bearing(
@@ -920,9 +1019,17 @@ def rth_task(cancel_ev: threading.Event | None = None) -> None:
                 else:
                     base_speed = 20
 
-                # PID or fallback PI correction (with >75 deg pivot-in-place)
+                # PID or fallback PI correction (aggressive tank turn + reverse on close overshoot)
                 left, right, integral_error = _compute_differential_drive(
-                    err, base_speed, dt, _pid, KP, KI, integral_error, 500.0
+                    err,
+                    base_speed,
+                    dt,
+                    _pid,
+                    KP,
+                    KI,
+                    integral_error,
+                    500.0,
+                    allow_reverse=(dist <= 12.0),
                 )
 
                 # Set slew targets directly (avoids resetting watchdog timer
@@ -1143,7 +1250,15 @@ def loiter_task(cancel_ev: threading.Event | None = None) -> None:
                     base_speed = max(15.0, min(40.0, drift * 4.0))
 
                     left, right, integral_error = _compute_differential_drive(
-                        err, base_speed, dt, _pid, 0.8, 0.003, integral_error, 300.0
+                        err,
+                        base_speed,
+                        dt,
+                        _pid,
+                        0.8,
+                        0.003,
+                        integral_error,
+                        300.0,
+                        allow_reverse=True,
                     )
 
                     with state_lock:
@@ -1386,7 +1501,33 @@ def patrol_task(cancel_ev: threading.Event | None = None) -> None:
                 dist = haversine(cur_lat, cur_lon, target_lat, target_lon)
 
                 if dist <= arrival_radius:
-                    print(f"[PATROL] Waypoint {idx+1} reached (dist={dist:.1f}m).")
+                    print(f"[PATROL] Waypoint {idx+1} reached (dist={dist:.1f}m) — stopping.")
+                    _zero_targets_internal()
+                    cancel_ev.wait(1.0)
+                    if cancel_ev.is_set() or patrol_thread is not my_thread:
+                        break
+                    # Turn in place to face the next waypoint before moving forward
+                    next_idx = idx + 1
+                    if next_idx >= len(waypoints) and loop_patrol:
+                        next_idx = 0
+                    if next_idx < len(waypoints):
+                        next_wp = waypoints[next_idx]
+                        next_bearing = calculate_bearing(
+                            cur_lat, cur_lon, next_wp['lat'], next_wp['lon']
+                        )
+                        _turn_to_heading(
+                            next_bearing,
+                            gps_url,
+                            cancel_ev,
+                            lambda: patrol_thread is my_thread,
+                            tol_deg=15.0,
+                            timeout_s=10.0,
+                            spin_pct=50.0,
+                            poll_s=0.25,
+                            tag="PATROL-TURN",
+                        )
+                        _zero_targets_internal()
+                        cancel_ev.wait(0.3)
                     break
 
                 bearing = calculate_bearing(cur_lat, cur_lon, target_lat, target_lon)
@@ -1395,7 +1536,15 @@ def patrol_task(cancel_ev: threading.Event | None = None) -> None:
                 base_speed = patrol_speed if dist > 10 else min(patrol_speed, max(15.0, patrol_speed * 0.5))
 
                 left, right, integral_error = _compute_differential_drive(
-                    err, base_speed, dt, _pid, 1.0, 0.005, integral_error, 400.0
+                    err,
+                    base_speed,
+                    dt,
+                    _pid,
+                    1.0,
+                    0.005,
+                    integral_error,
+                    400.0,
+                    allow_reverse=(dist <= arrival_radius * 3.0),
                 )
 
                 with state_lock:
@@ -1860,47 +2009,64 @@ def status():
 
 @app.route('/home/set', methods=['GET', 'POST'])
 def home_set():
-    """Persist a new home position (uses current GPS fix if lat/lon omitted)."""
+    """Persist a new home position and heading (uses current GPS/compass if omitted)."""
     p = _get_req_params()
     try:
         lat = float(p['lat']) if 'lat' in p else None
         lon = float(p['lon']) if 'lon' in p else None
-        if (lat is not None and not math.isfinite(lat)) or (lon is not None and not math.isfinite(lon)):
+        heading = float(p['heading']) % 360.0 if 'heading' in p and p['heading'] not in (None, '') else None
+        if (
+            (lat is not None and not math.isfinite(lat))
+            or (lon is not None and not math.isfinite(lon))
+            or (heading is not None and not math.isfinite(heading))
+        ):
             raise ValueError("non-finite")
     except (TypeError, ValueError):
-        return jsonify({"error": "Invalid lat/lon parameter"}), 400
+        return jsonify({"error": "Invalid lat/lon/heading parameter"}), 400
+
+    with state_lock:
+        g_url = state['gps_url']
 
     if lat is None or lon is None:
-        with state_lock:
-            g_url = state['gps_url']
         gps = _fetch_gps(g_url)
-        valid, g_lat, g_lon, _ = _extract_valid_gps(gps)
+        valid, g_lat, g_lon, g_hdg = _extract_valid_gps(gps)
         if valid:
             lat, lon = g_lat, g_lon
+            if heading is None and _is_heading_usable(gps):
+                heading = round(g_hdg % 360.0, 1)
         elif gps and gps.get('lat') is not None and gps.get('lon') is not None:
             lat = float(gps['lat'])
             lon = float(gps['lon'])
+            if heading is None and _is_heading_usable(gps):
+                heading = round(g_hdg % 360.0, 1)
         else:
             return jsonify({"error": "Missing lat/lon parameter and no current GPS fix available"}), 400
+    elif heading is None:
+        # Capture current boat heading automatically when setting home by coords
+        cur_hdg = _get_current_heading(g_url)
+        if cur_hdg is not None:
+            heading = round(cur_hdg % 360.0, 1)
 
     with state_lock:
         state['home_lat'] = lat
         state['home_lon'] = lon
+        state['home_heading'] = heading
         state['home_set'] = True
 
     _mark_user_command(clear_estop=False, clear_fs_reason=False)
     save_home()
-    return jsonify({"status": "ok", "lat": lat, "lon": lon})
+    return jsonify({"status": "ok", "lat": lat, "lon": lon, "heading": heading})
 
 
 @app.route('/home/get', methods=['GET'])
 def home_get():
-    """Return the currently persisted home position."""
+    """Return the currently persisted home position and heading."""
     _mark_link_alive()
     with state_lock:
         return jsonify({
             "lat": state['home_lat'],
             "lon": state['home_lon'],
+            "heading": state['home_heading'],
             "set": state['home_set'],
         })
 

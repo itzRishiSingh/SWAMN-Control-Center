@@ -94,9 +94,11 @@ public:
   bool     homeInfoDirty  = false;
 
   // Home & Geofence
-  bool   homeSet      = false;
-  double homeLat      = 0.0;
-  double homeLon      = 0.0;
+  bool   homeSet        = false;
+  bool   homeHeadingSet = false;
+  double homeLat        = 0.0;
+  double homeLon        = 0.0;
+  float  homeHeadingDeg = 0.0f;
 
   double anchorLat    = 0.0;
   double anchorLon    = 0.0;
@@ -196,8 +198,12 @@ public:
   }
 
   void emergencyStop() {
-    navMode      = NAV_MANUAL;
-    estopLatched = true;
+    navMode       = NAV_MANUAL;
+    wpTurnPhase   = WP_TURN_NONE;
+    rthAlignPhase = RTH_ALIGN_NONE;
+    hasWpPivotErr = false;
+    hasRthAlignErr = false;
+    estopLatched  = true;
     leftTarget   = 0.0f;
     rightTarget  = 0.0f;
     leftCurrent  = 0.0f;
@@ -209,25 +215,36 @@ public:
   }
 
   // ── Autonomous / Geofence / Failsafe Commands ────────────────────
-  bool setHome(double lat, double lon) {
+  bool setHome(double lat, double lon, bool hasHeading = false, float headingDeg = 0.0f) {
     if (fabs(lat) < 0.0001 && fabs(lon) < 0.0001) return false;
     homeLat = lat;
     homeLon = lon;
     homeSet = true;
+    if (hasHeading && isfinite(headingDeg)) {
+      homeHeadingDeg = fmodf(fmodf(headingDeg, 360.0f) + 360.0f, 360.0f);
+      homeHeadingSet = true;
+    } else {
+      homeHeadingSet = false;
+    }
     saveHome();
     homeInfoDirty = true;
-    Serial.printf("[HOME] Saved %.6f, %.6f\n", homeLat, homeLon);
+    Serial.printf("[HOME] Saved %.6f, %.6f (hdg=%.1f set=%d)\n",
+                  homeLat, homeLon, homeHeadingDeg, homeHeadingSet ? 1 : 0);
     return true;
   }
 
   bool startRth(uint8_t reason = FS_REASON_NONE) {
     if (!homeSet) return false;
-    estopLatched = false;
-    navMode      = NAV_RTH;
-    navPid       = {1.2f, 0.008f, 0.15f, 60.0f, 500.0f};
+    estopLatched   = false;
+    navMode        = NAV_RTH;
+    rthAlignPhase  = RTH_ALIGN_NONE;
+    wpTurnPhase    = WP_TURN_NONE;
+    hasWpPivotErr  = false;
+    hasRthAlignErr = false;
+    navPid         = {1.2f, 0.008f, 0.15f, 60.0f, 500.0f};
     navPid.reset();
-    lastFsReason = reason;
-    fsInfoDirty  = true;
+    lastFsReason   = reason;
+    fsInfoDirty    = true;
     Serial.printf("[RTH] Engaged (reason=%u) -> returning home.\n", (unsigned)reason);
     return true;
   }
@@ -326,9 +343,11 @@ public:
   }
 
   void clearWaypoints() {
-    wpTotal = 0;
-    wpIndex = 0;
-    wpMask  = 0;
+    wpTotal       = 0;
+    wpIndex       = 0;
+    wpMask        = 0;
+    wpTurnPhase   = WP_TURN_NONE;
+    hasWpPivotErr = false;
     if (navMode == NAV_MISSION) {
       navMode = NAV_MANUAL;
       leftTarget = rightTarget = 0.0f;
@@ -356,8 +375,12 @@ public:
                     (unsigned long)wpMask, (unsigned long)expectedMask);
       return false;
     }
-    estopLatched = false;
-    wpIndex      = 0;
+    estopLatched   = false;
+    wpIndex        = 0;
+    wpTurnPhase    = WP_TURN_NONE;
+    rthAlignPhase  = RTH_ALIGN_NONE;
+    hasWpPivotErr  = false;
+    hasRthAlignErr = false;
     navMode      = NAV_MISSION;
     navPid       = {1.0f, 0.005f, 0.12f, 55.0f, 400.0f};
     navPid.reset();
@@ -404,7 +427,8 @@ public:
         sensors.hdop > 0.0f && sensors.hdop <= AUTO_HOME_MAX_HDOP) {
       double curLat = (fabs(sensors.smoothLat) > 0.0001) ? sensors.smoothLat : sensors.lat;
       double curLon = (fabs(sensors.smoothLon) > 0.0001) ? sensors.smoothLon : sensors.lon;
-      if (setHome(curLat, curLon)) {
+      bool hasHdg   = sensors.compassOk && isfinite(sensors.fusedHeadingDeg);
+      if (setHome(curLat, curLon, hasHdg, sensors.fusedHeadingDeg)) {
         fsInfoDirty = true;
         Serial.println("[AUTO-HOME] Solid GNSS fix captured as Home.");
       }
@@ -415,7 +439,8 @@ public:
       if ((now - lastDriveMs > COMMAND_STOP_MS) && (fabsf(leftTarget) > 0.1f || fabsf(rightTarget) > 0.1f)) {
         leftTarget  = 0.0f;
         rightTarget = 0.0f;
-        Serial.println("[WATCHDOG] Drive silence > 4s -> cutting throttle.");
+        Serial.printf("[WATCHDOG] Drive silence > %lus -> cutting throttle.\n",
+                      (unsigned long)(COMMAND_STOP_MS / 1000UL));
       }
     }
 
@@ -491,6 +516,19 @@ private:
   uint32_t  lastNavMs      = 0;
   uint32_t  lowVbatStartMs = 0;
 
+  // Non-blocking stop -> pivot state for waypoints & RTH home-heading alignment
+  enum WpTurnPhase : uint8_t { WP_TURN_NONE = 0, WP_TURN_PAUSE = 1, WP_TURN_PIVOT = 2 };
+  enum RthAlignPhase : uint8_t { RTH_ALIGN_NONE = 0, RTH_ALIGN_PAUSE = 1, RTH_ALIGN_PIVOT = 2 };
+  WpTurnPhase   wpTurnPhase       = WP_TURN_NONE;
+  uint32_t      wpTurnStartMs     = 0;
+  float         wpTurnTargetDeg   = 0.0f;
+  float         prevWpPivotErr    = 0.0f;
+  bool          hasWpPivotErr     = false;
+  RthAlignPhase rthAlignPhase     = RTH_ALIGN_NONE;
+  uint32_t      rthAlignStartMs   = 0;
+  float         prevRthAlignErr   = 0.0f;
+  bool          hasRthAlignErr    = false;
+
   void setFsReason(uint8_t reason) {
     if (lastFsReason != reason) {
       lastFsReason = reason;
@@ -540,12 +578,15 @@ private:
   void loadHome() {
     Preferences p;
     if (p.begin("swamn_home", true)) {
-      homeSet = p.getBool("set", false);
-      homeLat = p.getDouble("lat", 0.0);
-      homeLon = p.getDouble("lon", 0.0);
+      homeSet        = p.getBool("set", false);
+      homeLat        = p.getDouble("lat", 0.0);
+      homeLon        = p.getDouble("lon", 0.0);
+      homeHeadingSet = p.getBool("hdg_set", false);
+      homeHeadingDeg = p.getFloat("hdg", 0.0f);
       p.end();
       if (homeSet) {
-        Serial.printf("[HOME] Loaded NVS: %.6f, %.6f\n", homeLat, homeLon);
+        Serial.printf("[HOME] Loaded NVS: %.6f, %.6f (hdg=%.1f set=%d)\n",
+                      homeLat, homeLon, homeHeadingDeg, homeHeadingSet ? 1 : 0);
       }
     }
   }
@@ -553,9 +594,11 @@ private:
   void saveHome() {
     Preferences p;
     if (p.begin("swamn_home", false)) {
-      p.putBool("set",   homeSet);
-      p.putDouble("lat", homeLat);
-      p.putDouble("lon", homeLon);
+      p.putBool("set",     homeSet);
+      p.putDouble("lat",   homeLat);
+      p.putDouble("lon",   homeLon);
+      p.putBool("hdg_set", homeHeadingSet);
+      p.putFloat("hdg",    homeHeadingDeg);
       p.end();
     }
   }
@@ -626,30 +669,47 @@ private:
     }
   }
 
-  void steerTowardHeading(float curHdg, float desiredDeg, float baseSpeed, float dtSec) {
+  void steerTowardHeading(float curHdg, float desiredDeg, float baseSpeed, float dtSec,
+                          bool allowReverse = false) {
     float err = SwamnGeo::signedAngleError(desiredDeg, curHdg);
     if (baseSpeed <= 0.5f) {
       if (fabsf(err) <= 3.0f) {
         leftTarget = rightTarget = 0.0f;
         return;
       }
-      if (fabsf(err) > 75.0f) {
-        navPid.reset();
-        float spin = (err > 0.0f) ? 35.0f : -35.0f;
+      // Aggressive counter-rotating spin in place (up to +50% / -50%)
+      float spin = (fabsf(err) > 20.0f) ? 50.0f : constrain(fabsf(err) * 2.0f, 30.0f, 50.0f);
+      if (err > 0.0f) {
         leftTarget  =  spin;
         rightTarget = -spin;
-        return;
+      } else {
+        leftTarget  = -spin;
+        rightTarget =  spin;
       }
-      float spin = navPid.compute(err, dtSec);
-      leftTarget  = constrain(spin, -100.0f, 100.0f);
-      rightTarget = constrain(-spin, -100.0f, 100.0f);
       return;
     }
-    if (fabsf(err) > 75.0f) {
+
+    // Reverse positioning correction when target is behind the boat (|err| > 125 deg)
+    if (allowReverse && fabsf(err) > 125.0f) {
+      float revErr  = SwamnGeo::signedAngleError(err, 180.0f);
+      float revBase = -fminf(baseSpeed, 45.0f);
       navPid.reset();
-      float spin = (err > 0.0f) ? baseSpeed : -baseSpeed;
-      leftTarget  =  spin;
-      rightTarget = -spin;
+      float revCorr = constrain(navPid.kp * revErr, -45.0f, 45.0f);
+      leftTarget    = constrain(revBase + revCorr, -100.0f, 100.0f);
+      rightTarget   = constrain(revBase - revCorr, -100.0f, 100.0f);
+      return;
+    }
+
+    // Aggressive counter-rotating turn (+50% left, -50% right for right turn)
+    if (fabsf(err) > 45.0f) {
+      navPid.reset();
+      if (err > 0.0f) {
+        leftTarget  =  50.0f;
+        rightTarget = -50.0f;
+      } else {
+        leftTarget  = -50.0f;
+        rightTarget =  50.0f;
+      }
       return;
     }
     float corr  = navPid.compute(err, dtSec);
@@ -658,9 +718,10 @@ private:
   }
 
   void steerToward(double curLat, double curLon, float curHdg,
-                   double tgtLat, double tgtLon, float baseSpeed, float dtSec) {
+                   double tgtLat, double tgtLon, float baseSpeed, float dtSec,
+                   bool allowReverse = false) {
     float desired = SwamnGeo::bearingDeg(curLat, curLon, tgtLat, tgtLon);
-    steerTowardHeading(curHdg, desired, baseSpeed, dtSec);
+    steerTowardHeading(curHdg, desired, baseSpeed, dtSec, allowReverse);
   }
 
   void finishMission() {
@@ -720,17 +781,55 @@ private:
     double curLon = (fabs(sensors.smoothLon) > 0.0001) ? sensors.smoothLon : sensors.lon;
 
     if (navMode == NAV_RTH) {
+      uint32_t now = millis();
+      if (rthAlignPhase == RTH_ALIGN_PAUSE) {
+        leftTarget = rightTarget = 0.0f;
+        if (now - rthAlignStartMs >= 800UL) {
+          rthAlignPhase   = RTH_ALIGN_PIVOT;
+          rthAlignStartMs = now;
+          hasRthAlignErr  = false;
+          Serial.printf("[RTH-ALIGN] Rotating to home heading %.1f deg\n", homeHeadingDeg);
+        }
+        return;
+      }
+      if (rthAlignPhase == RTH_ALIGN_PIVOT) {
+        float err = SwamnGeo::signedAngleError(homeHeadingDeg, curHdg);
+        bool crossedZero = hasRthAlignErr && (prevRthAlignErr * err <= 0.0f) && (fabsf(err) <= 45.0f);
+        if (fabsf(err) <= 8.0f || crossedZero || (now - rthAlignStartMs >= 12000UL)) {
+          leftTarget = rightTarget = 0.0f;
+          rthAlignPhase  = RTH_ALIGN_NONE;
+          hasRthAlignErr = false;
+          navMode        = NAV_MANUAL;
+          fsInfoDirty    = true;
+          Serial.printf("[RTH-ALIGN] Done (hdg=%.1f target=%.1f err=%+.1f deg%s).\n",
+                        curHdg, homeHeadingDeg, err, crossedZero ? " crossed" : "");
+          return;
+        }
+        prevRthAlignErr = err;
+        hasRthAlignErr  = true;
+        float spin = (fabsf(err) > 35.0f) ? 50.0f : constrain(fabsf(err) * 1.4f, 25.0f, 45.0f);
+        leftTarget  = (err > 0.0f) ?  spin : -spin;
+        rightTarget = (err > 0.0f) ? -spin :  spin;
+        return;
+      }
+
       double dist = SwamnGeo::haversineM(curLat, curLon, homeLat, homeLon);
       if (dist <= ARRIVAL_RADIUS_M) {
-        navMode = NAV_MANUAL;
         leftTarget = rightTarget = 0.0f;
-        fsInfoDirty = true;
-        Serial.println("[RTH] Arrived home.");
+        if (homeHeadingSet) {
+          rthAlignPhase   = RTH_ALIGN_PAUSE;
+          rthAlignStartMs = now;
+          Serial.println("[RTH] Arrived home — pausing before heading alignment.");
+        } else {
+          navMode     = NAV_MANUAL;
+          fsInfoDirty = true;
+          Serial.println("[RTH] Arrived home.");
+        }
         return;
       }
       float base = (dist > 20.0) ? RTH_BASE_SPEED_FAR :
                    (dist > 5.0)  ? RTH_BASE_SPEED_MID : RTH_BASE_SPEED_NEAR;
-      steerToward(curLat, curLon, curHdg, homeLat, homeLon, base, dtSec);
+      steerToward(curLat, curLon, curHdg, homeLat, homeLon, base, dtSec, dist <= 12.0);
     }
     else if (navMode == NAV_LOITER) {
       double drift = SwamnGeo::haversineM(curLat, curLon, anchorLat, anchorLon);
@@ -750,7 +849,7 @@ private:
           leftTarget = rightTarget = 0.0f;
         } else {
           float base = constrain((float)drift * 4.0f, 15.0f, 40.0f);
-          steerToward(curLat, curLon, curHdg, anchorLat, anchorLon, base, dtSec);
+          steerToward(curLat, curLon, curHdg, anchorLat, anchorLon, base, dtSec, true);
         }
       }
     }
@@ -768,6 +867,38 @@ private:
       steerTowardHeading(curHdg, desiredDeg, ORBIT_DEFAULT_SPEED, dtSec);
     }
     else if (navMode == NAV_MISSION) {
+      uint32_t now = millis();
+      if (wpTurnPhase == WP_TURN_PAUSE) {
+        leftTarget = rightTarget = 0.0f;
+        if (now - wpTurnStartMs >= 1000UL) {
+          wpTurnPhase   = WP_TURN_PIVOT;
+          wpTurnStartMs = now;
+          hasWpPivotErr = false;
+          Serial.printf("[MISSION] Pivoting toward WP %u (bearing=%.1f deg)\n",
+                        wpIndex + 1, wpTurnTargetDeg);
+        }
+        return;
+      }
+      if (wpTurnPhase == WP_TURN_PIVOT) {
+        float err = SwamnGeo::signedAngleError(wpTurnTargetDeg, curHdg);
+        bool crossedZero = hasWpPivotErr && (prevWpPivotErr * err <= 0.0f) && (fabsf(err) <= 45.0f);
+        if (fabsf(err) <= 15.0f || crossedZero || (now - wpTurnStartMs >= 10000UL)) {
+          leftTarget = rightTarget = 0.0f;
+          wpTurnPhase   = WP_TURN_NONE;
+          hasWpPivotErr = false;
+          navPid.reset();
+          Serial.printf("[MISSION] Pivot complete (hdg=%.1f target=%.1f%s).\n",
+                        curHdg, wpTurnTargetDeg, crossedZero ? " crossed" : "");
+          return;
+        }
+        prevWpPivotErr = err;
+        hasWpPivotErr  = true;
+        float spin = (fabsf(err) > 35.0f) ? 50.0f : constrain(fabsf(err) * 1.4f, 25.0f, 45.0f);
+        leftTarget  = (err > 0.0f) ?  spin : -spin;
+        rightTarget = (err > 0.0f) ? -spin :  spin;
+        return;
+      }
+
       if (wpIndex >= wpTotal) {
         finishMission();
         return;
@@ -776,19 +907,29 @@ private:
       double tgtLon = waypoints[wpIndex].lon;
       double dist   = SwamnGeo::haversineM(curLat, curLon, tgtLat, tgtLon);
       if (dist <= ARRIVAL_RADIUS_M) {
-        Serial.printf("[MISSION] Waypoint %u/%u reached.\n", wpIndex + 1, wpTotal);
+        Serial.printf("[MISSION] Waypoint %u/%u reached — stopping.\n", wpIndex + 1, wpTotal);
+        leftTarget = rightTarget = 0.0f;
         wpIndex++;
         navPid.reset();
         if (wpIndex >= wpTotal) {
-          if ((fsCfg.flags & FS_FLAG_MISSION_LOOP) && wpTotal == 1) {
-            leftTarget = rightTarget = 0.0f;
+          if ((fsCfg.flags & FS_FLAG_MISSION_LOOP) && wpTotal > 1) {
+            wpIndex         = 0;
+            wpTurnTargetDeg = SwamnGeo::bearingDeg(curLat, curLon, waypoints[0].lat, waypoints[0].lon);
+            wpTurnPhase     = WP_TURN_PAUSE;
+            wpTurnStartMs   = now;
+            fsInfoDirty     = true;
+            return;
           }
           finishMission();
+          return;
         }
+        wpTurnTargetDeg = SwamnGeo::bearingDeg(curLat, curLon, waypoints[wpIndex].lat, waypoints[wpIndex].lon);
+        wpTurnPhase     = WP_TURN_PAUSE;
+        wpTurnStartMs   = now;
         return;
       }
       float base = (dist > 10.0) ? PATROL_DEFAULT_SPEED : fmaxf(20.0f, PATROL_DEFAULT_SPEED * 0.55f);
-      steerToward(curLat, curLon, curHdg, tgtLat, tgtLon, base, dtSec);
+      steerToward(curLat, curLon, curHdg, tgtLat, tgtLon, base, dtSec, dist <= ARRIVAL_RADIUS_M * 3.0);
     }
   }
 };

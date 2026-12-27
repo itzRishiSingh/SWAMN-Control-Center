@@ -2256,9 +2256,9 @@ function redrawAll() {{
   var pts = swamn_path_points;
   if (pts.length === 0) {{ setHud('hud-wps', '0'); return; }}
 
-  // Polyline
+  // Polyline (dotted & semi-transparent so it doesn't block the map)
   L.polyline(pts.map(function(p) {{ return [p[0], p[1]]; }}), {{
-    color: '#ef4444', weight: 2.5, opacity: 0.85, lineJoin: 'round'
+    color: '#ef4444', weight: 2.5, opacity: 0.65, dashArray: '6 8', lineJoin: 'round'
   }}).addTo(swamn_path_layer);
 
   // Directional arrows between segments
@@ -2425,8 +2425,9 @@ function updateBoat(lat, lon, heading_deg, speed_kmph) {{
       if (!swamn_track_line) {{
         swamn_track_line = L.polyline(swamn_track_pts, {{
           color: '#06b6d4',
-          weight: 3.5,
-          opacity: 0.85,
+          weight: 2.5,
+          opacity: 0.65,
+          dashArray: '4 6',
           lineJoin: 'round'
         }}).addTo(swamn_track_layer);
       }} else {{
@@ -4300,10 +4301,10 @@ if (demoStopBtn) {{
             self._begin_drive(-1, -1)
         def _ai_left_press():
             self._ai_drive_direction("left")
-            self._begin_drive(-1, 1)
+            self._begin_drive(0, 1)
         def _ai_rgt_press():
             self._ai_drive_direction("right")
-            self._begin_drive(1, -1)
+            self._begin_drive(1, 0)
         def _ai_turn_release():
             self.stop_drive()
             if self._ai_enabled:
@@ -4763,8 +4764,8 @@ if (demoStopBtn) {{
         # ── Game-style WASD mixing ─────────────────────────────────────────
         # W/S = throttle axis  (+1 forward, -1 back)
         # A/D = turn axis      (-1 left,    +1 right)
-        # Inner motor of a turn is scaled down (0 → full tank-spin, 0.5 → gentle curve)
-        TURN_FACTOR = 0.45   # 0 = full pivot, 1 = no turn effect
+        # Inner motor stops completely while turning (pivot turn)
+        TURN_FACTOR = 0.0    # 0 = inner motor stops, 1 = no turn effect
 
         throttle = (1 if fwd else 0) - (1 if back else 0)  # +1, 0, or -1
         turn     = (1 if rgt else 0) - (1 if lft else 0)   # +1, 0, or -1
@@ -4773,20 +4774,20 @@ if (demoStopBtn) {{
             # Moving forward or backward — blend turn into it
             base_l = throttle * sl
             base_r = throttle * sr
-            if turn > 0:          # turn right → reduce right motor
+            if turn > 0:          # turn right → stop right motor
                 l = base_l
                 r = int(base_r * TURN_FACTOR)
-            elif turn < 0:        # turn left  → reduce left motor
+            elif turn < 0:        # turn left  → stop left motor
                 l = int(base_l * TURN_FACTOR)
                 r = base_r
             else:
                 l, r = base_l, base_r
         else:
-            # No throttle — pure in-place tank spin
-            if turn > 0:          # spin right
-                l, r = sl, -sr
-            elif turn < 0:        # spin left
-                l, r = -sl, sr
+            # No throttle — pivot turn (stop inner motor, push outer motor)
+            if turn > 0:          # turn right → left pushes, right stops
+                l, r = sl, 0
+            elif turn < 0:        # turn left  → right pushes, left stops
+                l, r = 0, sr
             else:
                 l, r = 0, 0
 
@@ -4873,7 +4874,7 @@ if (demoStopBtn) {{
         turn     = (1 if rgt else 0) - (1 if lft else 0)   # +1, 0, or -1
 
         if turn != 0:
-            # ── Turning: unlock heading, do pure tank-spin ─────────────────
+            # ── Turning: unlock heading, pivot turn (inner motor stops) ────
             if self._ai_locked_heading is not None:
                 self._ai_locked_heading = None
                 self._ai_integral = 0.0
@@ -4881,9 +4882,9 @@ if (demoStopBtn) {{
                 self._ai_error_card.set_value("---°", "—", DIM)
                 self._ai_corr_card.set_value("L=-- R=--", "—", DIM)
             if turn > 0:
-                l, r = sl, -sr
+                l, r = sl, 0
             else:
-                l, r = -sl, sr
+                l, r = 0, sr
         elif throttle != 0:
             # ── Forward / backward with heading-lock ───────────────────────
             last_gps_rx = getattr(self, "_last_gps_rx", 0.0)
@@ -5414,19 +5415,28 @@ if (demoStopBtn) {{
             return
         
         lat, lon = self.last_gps_pos
+        hdg = getattr(self, "last_heading", None)
+        hdg_val = round(float(hdg) % 360.0, 1) if (hdg is not None and math.isfinite(hdg)) else None
         self.home_point = (lat, lon)
-        self.home_lbl.setText(f"Current Home: {lat:.6f}, {lon:.6f}")
+        self.home_heading = hdg_val
+        hdg_txt = f"  hdg {hdg_val:.1f}°" if hdg_val is not None else ""
+        self.home_lbl.setText(f"Current Home: {lat:.6f}, {lon:.6f}{hdg_txt}")
         
         # Save to local config
         self.cfg["home_lat"] = lat
         self.cfg["home_lon"] = lon
+        if hdg_val is not None:
+            self.cfg["home_heading"] = hdg_val
         save_config(self.cfg)
         
-        # Push to Motor ESP32
+        # Push to Motor ESP32 / Pi
         def _push():
             try:
-                http_json(self._url("motor_url"), "/home/set", {"lat": lat, "lon": lon}, timeout=2.0)
-                self._log(f"Home pushed to Motor Controller: {lat:.6f}, {lon:.6f}", SUCCESS)
+                params = {"lat": lat, "lon": lon}
+                if hdg_val is not None:
+                    params["heading"] = hdg_val
+                http_json(self._url("motor_url"), "/home/set", params, timeout=2.0)
+                self._log(f"Home pushed to Motor Controller: {lat:.6f}, {lon:.6f}{hdg_txt}", SUCCESS)
             except Exception as e:
                 self._log(f"Failed to push Home to Motor Controller: {e}", DANGER)
         threading.Thread(target=_push, daemon=True).start()
@@ -5828,13 +5838,32 @@ if (demoStopBtn) {{
                     time.sleep(0.35); continue
 
                 # ── Waypoint advance ─────────────────────────────────────────────
-                # Advance ONLY when we've arrived (distance <= radius).
-                # Old bug: condition was inverted (> instead of <=), skipping waypoints.
-                while self.target_index < len(pts) - 1:
-                    if distance_m(current, pts[self.target_index]) <= rt_radius:
-                        self.target_index += 1  # arrived — move to next
-                    else:
-                        break  # not yet at this waypoint, keep steering toward it
+                # Stop at waypoint, pause briefly, and pivot in place toward the next waypoint.
+                if (
+                    self.target_index < len(pts) - 1
+                    and distance_m(current, pts[self.target_index]) <= rt_radius
+                ):
+                    arrived_idx = self.target_index
+                    self.target_index += 1
+                    next_target = pts[self.target_index]
+                    self.signals.path_status.emit(
+                        f"Reached WP {arrived_idx+1} — stopping & turning to WP {self.target_index+1}…"
+                    )
+                    self._http_stop_drive()
+                    time.sleep(1.0)
+                    if not self.autopilot_running or self._closing or (gen is not None and gen != self._autopilot_gen):
+                        break
+                    self._pivot_to_bearing(
+                        bearing_deg(current, next_target),
+                        gen=gen,
+                        tol_deg=15.0,
+                        timeout_s=10.0,
+                        spin_pct=50,
+                        label=f"WP {self.target_index+1}",
+                    )
+                    self._http_stop_drive()
+                    time.sleep(0.3)
+                    continue
 
                 target = pts[self.target_index]
                 dist   = distance_m(current, target)
@@ -5844,8 +5873,21 @@ if (demoStopBtn) {{
                     rth_on  = bool(getattr(self, "_rt_rth", True))
                     if loop_on and len(pts) >= 2:
                         self.target_index = 0
-                        self.signals.path_status.emit("Looping patrol back to WP 1…")
-                        time.sleep(0.35)
+                        self.signals.path_status.emit("Reached final WP — stopping & turning to WP 1…")
+                        self._http_stop_drive()
+                        time.sleep(1.0)
+                        if not self.autopilot_running or self._closing or (gen is not None and gen != self._autopilot_gen):
+                            break
+                        self._pivot_to_bearing(
+                            bearing_deg(current, pts[0]),
+                            gen=gen,
+                            tol_deg=15.0,
+                            timeout_s=10.0,
+                            spin_pct=50,
+                            label="WP 1",
+                        )
+                        self._http_stop_drive()
+                        time.sleep(0.3)
                         continue
                     self.signals.path_status.emit("Replay complete ✓  All waypoints reached!")
                     self.autopilot_running = False
@@ -5860,7 +5902,9 @@ if (demoStopBtn) {{
 
                 if not self.autopilot_running or self._closing or (gen is not None and gen != self._autopilot_gen):
                     break
-                l, r = self._compute_drive(current, target, rt_speed)
+                l, r = self._compute_drive(
+                    current, target, rt_speed, allow_reverse=(dist <= rt_radius * 3.0)
+                )
                 self._http_send_drive(l, r)
 
                 hdg = self.last_heading
@@ -5882,14 +5926,47 @@ if (demoStopBtn) {{
 
 
 
-    def _compute_drive(self, current, target, base):
+    def _pivot_to_bearing(self, target_bearing, gen=None, tol_deg=15.0, timeout_s=10.0, spin_pct=50, label="next WP"):
+        """Counter-rotate in place (+50/-50) until aligned with target_bearing."""
+        deadline = time.time() + max(1.0, float(timeout_s))
+        while (
+            self.autopilot_running
+            and not self._closing
+            and (gen is None or gen == self._autopilot_gen)
+            and time.time() < deadline
+        ):
+            hdg = self.last_heading
+            if hdg is None or not math.isfinite(hdg):
+                self._http_stop_drive()
+                time.sleep(0.25)
+                continue
+            err = signed_angle_error(target_bearing, hdg)
+            if abs(err) <= tol_deg:
+                break
+            spin = spin_pct if abs(err) > 20.0 else max(30, min(spin_pct, abs(err) * 2.0))
+            if err > 0:
+                self._http_send_drive(spin, -spin)
+            else:
+                self._http_send_drive(-spin, spin)
+            self.signals.path_status.emit(
+                f"Turning to {label}… hdg {hdg:.0f}° → {target_bearing:.0f}° (err {err:+.0f}°)"
+            )
+            time.sleep(0.25)
+        self._http_stop_drive()
+
+    def _compute_drive(self, current, target, base, allow_reverse=False):
         desired = bearing_deg(current, target)
         if self.last_heading is None or not math.isfinite(self.last_heading):
             return 0, 0
         err = signed_angle_error(desired, self.last_heading)
-        if abs(err) > 70:
-            t = base if err > 0 else -base; return t, -t
-        corr = clamp((err / 60.0) * base, -base, base)
+        if allow_reverse and base > 0.5 and abs(err) > 125.0:
+            rev_err = signed_angle_error(desired, (self.last_heading + 180.0) % 360.0)
+            rev_base = -min(float(base), 45.0)
+            rev_corr = clamp((rev_err / 45.0) * 45.0, -45.0, 45.0)
+            return clamp(rev_base + rev_corr, -100, 100), clamp(rev_base - rev_corr, -100, 100)
+        if abs(err) > 45:
+            return (50, -50) if err > 0 else (-50, 50)
+        corr = clamp((err / 45.0) * max(base, 50.0), -100, 100)
         return clamp(base + corr, -100, 100), clamp(base - corr, -100, 100)
 
     def _on_gps_update(self, gps):

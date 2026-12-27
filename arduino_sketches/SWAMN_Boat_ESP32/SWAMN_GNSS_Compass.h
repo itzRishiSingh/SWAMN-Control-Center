@@ -211,6 +211,10 @@ private:
   float    hdgHist[HDG_HIST_N] = {0};
   uint8_t  hdgHistIdx   = 0;
   uint8_t  hdgHistCount = 0;
+  uint8_t  compassErrStreak = 0;
+  uint8_t  magSpikeStreak   = 0;
+  float    magBaseline      = 0.0f;
+  bool     hasMagBaseline   = false;
 
   uint32_t lastCompassPollMs = 0;
   uint32_t lastAgpsSaveMs    = 0;
@@ -251,19 +255,29 @@ private:
   }
 
   void updateFusedHeading() {
-    if (!compassOk && isFixValid() && speedKmph > 1.0f) {
-      fusedHeadingDeg = gpsCourseDeg;
+    // Only fall back to raw GPS course when compass is unavailable
+    if (!compassOk) {
+      if (isFixValid() && speedKmph > 1.0f) {
+        fusedHeadingDeg = gpsCourseDeg;
+      }
       return;
     }
-    if (isFixValid() && speedKmph > 1.2f) {
-      float r1 = gpsCourseDeg * (float)(M_PI / 180.0);
-      float r2 = magHeadingDeg * (float)(M_PI / 180.0);
-      float ss = 0.6f * sinf(r1) + 0.4f * sinf(r2);
-      float sc = 0.6f * cosf(r1) + 0.4f * cosf(r2);
-      fusedHeadingDeg = fmodf(atan2f(ss, sc) * (float)(180.0 / M_PI) + 360.0f, 360.0f);
-    } else {
-      fusedHeadingDeg = magHeadingDeg;
+    // When compass is healthy, trust it primarily (75% compass / 25% GPS course)
+    // and only blend GPS course when moving steadily forward (> 1.8 km/h) AND
+    // GPS course agrees within 75 deg. Prevents slow drift, pivoting, or
+    // reversing (COG 180 deg opposite bow) from yanking heading mid-mission.
+    if (isFixValid() && speedKmph > 1.8f) {
+      float diff = fabsf(SwamnGeo::signedAngleError(gpsCourseDeg, magHeadingDeg));
+      if (diff <= 75.0f) {
+        float r1 = gpsCourseDeg * (float)(M_PI / 180.0);
+        float r2 = magHeadingDeg * (float)(M_PI / 180.0);
+        float ss = 0.25f * sinf(r1) + 0.75f * sinf(r2);
+        float sc = 0.25f * cosf(r1) + 0.75f * cosf(r2);
+        fusedHeadingDeg = fmodf(atan2f(ss, sc) * (float)(180.0 / M_PI) + 360.0f, 360.0f);
+        return;
+      }
     }
+    fusedHeadingDeg = magHeadingDeg;
   }
 
   // ── NVS Persistence ──────────────────────────────────────────────
@@ -332,11 +346,11 @@ private:
     Wire.beginTransmission(QMC5883L_ADDR);
     Wire.write(0x06);  // STATUS
     if (Wire.endTransmission(false) != 0) {
-      compassOk = false;
+      if (++compassErrStreak >= 5) compassOk = false;
       return;
     }
     if (Wire.requestFrom((uint8_t)QMC5883L_ADDR, (uint8_t)1) < 1) {
-      compassOk = false;
+      if (++compassErrStreak >= 5) compassOk = false;
       return;
     }
     uint8_t st = Wire.read();
@@ -344,12 +358,38 @@ private:
 
     Wire.beginTransmission(QMC5883L_ADDR);
     Wire.write(0x00);
-    if (Wire.endTransmission(false) != 0) return;
-    if (Wire.requestFrom((uint8_t)QMC5883L_ADDR, (uint8_t)6) < 6) return;
+    if (Wire.endTransmission(false) != 0) {
+      if (++compassErrStreak >= 5) compassOk = false;
+      return;
+    }
+    if (Wire.requestFrom((uint8_t)QMC5883L_ADDR, (uint8_t)6) < 6) {
+      if (++compassErrStreak >= 5) compassOk = false;
+      return;
+    }
 
     int16_t x = (int16_t)((uint16_t)Wire.read() | ((uint16_t)Wire.read() << 8));
     int16_t y = (int16_t)((uint16_t)Wire.read() | ((uint16_t)Wire.read() << 8));
     int16_t z = (int16_t)((uint16_t)Wire.read() | ((uint16_t)Wire.read() << 8));
+
+    compassErrStreak = 0;
+
+    if (st & 0x02) return;  // Overflow (OVL) — bytes read to clear latch, sample discarded
+
+    float magNorm = sqrtf((float)x * (float)x + (float)y * (float)y + (float)z * (float)z);
+    if (magNorm < 10.0f) return;  // ignore zero-vector I2C glitch
+
+    if (!calSpinActive && hasMagBaseline &&
+        (magNorm > magBaseline * 2.5f || magNorm < magBaseline * 0.35f)) {
+      if (++magSpikeStreak < 5) return;  // reject transient motor-EMI magnetic spike
+      magBaseline    = magNorm;
+      magSpikeStreak = 0;
+    } else if (!calSpinActive) {
+      magSpikeStreak = 0;
+      magBaseline = hasMagBaseline ? (0.92f * magBaseline + 0.08f * magNorm) : magNorm;
+      hasMagBaseline = true;
+    } else {
+      magSpikeStreak = 0;
+    }
 
     compassOk = true;
     rawX = x; rawY = y; rawZ = z;

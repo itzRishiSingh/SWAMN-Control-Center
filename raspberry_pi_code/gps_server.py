@@ -402,19 +402,27 @@ def get_fused_heading(st: GPSState) -> float:
     """
     Fuse GPS course and compass heading using circular/vector averaging.
 
-    When the boat is moving meaningfully (> 0.5 km/h) and the GPS reports
-    a valid course, blend 60% GPS course + 40% compass using atan2 so that
-    the 0°/360° north boundary is handled correctly (no 'south' glitch).
-    Otherwise fall back to pure compass heading.
+    When the compass is healthy, trust it primarily (75% compass / 25% GPS course)
+    and only blend GPS course when moving steadily forward (> 1.8 km/h) AND GPS
+    course agrees with the compass within 75 deg. This prevents slow drift,
+    pivoting in place, or reversing (where GPS COG is 180 deg opposite the bow)
+    from suddenly yanking the fused heading to a wrong direction.
+
+    When the compass is unavailable, fall back to GPS course (> 0.5 km/h).
     """
-    if st.is_fix_valid() and st.speed_kmph > 0.5:
-        if not st.compass_ok:
+    if not st.compass_ok:
+        if st.is_fix_valid() and st.speed_kmph > 0.5:
             return st.gps_course_deg % 360.0
-        # Weights: 60% GPS course, 40% compass
-        r1, r2 = math.radians(st.gps_course_deg), math.radians(st.heading_deg)
-        sin_avg = 0.6 * math.sin(r1) + 0.4 * math.sin(r2)
-        cos_avg = 0.6 * math.cos(r1) + 0.4 * math.cos(r2)
-        return math.degrees(math.atan2(sin_avg, cos_avg)) % 360
+        return st.heading_deg
+
+    if st.is_fix_valid() and st.speed_kmph > 1.8:
+        diff = abs((st.gps_course_deg - st.heading_deg + 540.0) % 360.0 - 180.0)
+        if diff <= 75.0:
+            # Weights: 75% compass, 25% GPS course
+            r1, r2 = math.radians(st.gps_course_deg), math.radians(st.heading_deg)
+            sin_avg = 0.25 * math.sin(r1) + 0.75 * math.sin(r2)
+            cos_avg = 0.25 * math.cos(r1) + 0.75 * math.cos(r2)
+            return math.degrees(math.atan2(sin_avg, cos_avg)) % 360.0
     return st.heading_deg
 
 
@@ -589,6 +597,9 @@ def compass_thread_func(mock: bool = False):
             mock = True
 
     angle = 0.0
+    i2c_err_streak = 0
+    mag_baseline = None
+    spike_streak = 0
     while True:
         try:
             if mock:
@@ -607,8 +618,12 @@ def compass_thread_func(mock: bool = False):
 
             # Poll data-ready bit
             status = bus.read_byte_data(COMPASS_ADDR, QMC_STATUS)
+            i2c_err_streak = 0
             if status & 0x01:   # Data Ready
                 data = bus.read_i2c_block_data(COMPASS_ADDR, QMC_OUT_X_LSB, 6)
+                if status & 0x02:   # Overflow (OVL) — bytes read to clear latch, sample discarded
+                    time.sleep(0.05)
+                    continue
                 x = data[0] | (data[1] << 8)
                 y = data[2] | (data[3] << 8)
                 z = data[4] | (data[5] << 8)
@@ -617,6 +632,24 @@ def compass_thread_func(mock: bool = False):
                 if x > 32767: x -= 65536
                 if y > 32767: y -= 65536
                 if z > 32767: z -= 65536
+
+                mag_norm = math.sqrt(x * x + y * y + z * z)
+                if mag_norm < 10.0:
+                    time.sleep(0.05)
+                    continue
+
+                if mag_baseline is not None and (
+                    mag_norm > mag_baseline * 2.5 or mag_norm < mag_baseline * 0.35
+                ):
+                    spike_streak += 1
+                    if spike_streak < 5:
+                        time.sleep(0.05)
+                        continue
+                    mag_baseline = mag_norm
+                    spike_streak = 0
+                else:
+                    spike_streak = 0
+                    mag_baseline = mag_norm if mag_baseline is None else (0.92 * mag_baseline + 0.08 * mag_norm)
 
                 calib_snap  = _record_calib_sample(x, y, z)
                 heading_deg = compute_compass_heading(x, y, calib_snap)
@@ -627,8 +660,10 @@ def compass_thread_func(mock: bool = False):
                     state.fused_heading_deg = get_fused_heading(state)
 
         except Exception as e:
-            logger.error(f"Compass read error: {e}")
-            state.update_compass(False, 0, 0, 0, 0)
+            i2c_err_streak += 1
+            logger.error(f"Compass read error ({i2c_err_streak}): {e}")
+            if i2c_err_streak >= 5:
+                state.update_compass(False, 0, 0, 0, 0)
 
         time.sleep(0.05)
 

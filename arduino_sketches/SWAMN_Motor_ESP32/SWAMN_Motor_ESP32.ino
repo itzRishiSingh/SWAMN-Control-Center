@@ -310,13 +310,18 @@ void rthTask(void *param) {
       float err     = signedError(desired, curHdg);
       int l, r;
       if (fabsf(err) > 70.0f) {
-        // Full in-place spin turn
-        l = (err > 0) ?  RTH_SPEED : -RTH_SPEED;
-        r = -l;
+        // Pivot turn (stop inner motor, push outer motor)
+        if (err > 0.0f) {
+          l = RTH_SPEED;
+          r = 0;
+        } else {
+          l = 0;
+          r = RTH_SPEED;
+        }
       } else {
         float corr = constrain((err / 60.0f) * RTH_SPEED, -(float)RTH_SPEED, (float)RTH_SPEED);
-        l = (int)constrain(RTH_SPEED + corr, -100.0f, 100.0f);
-        r = (int)constrain(RTH_SPEED - corr, -100.0f, 100.0f);
+        l = (int)constrain(RTH_SPEED + corr, 0.0f, 100.0f);
+        r = (int)constrain(RTH_SPEED - corr, 0.0f, 100.0f);
       }
       rthDrive(myGen, l, r);
     } else {

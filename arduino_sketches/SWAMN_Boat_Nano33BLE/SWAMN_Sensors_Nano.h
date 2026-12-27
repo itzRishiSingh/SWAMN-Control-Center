@@ -12,7 +12,6 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <Arduino_BMI270_BMM150.h>
-#include <Arduino_HS300x.h>
 #include <Arduino_LPS22HB.h>
 #include <math.h>
 #include <string.h>
@@ -97,7 +96,7 @@ public:
   float    yawRateDps      = 0.0f;
   bool     tiltAlert       = false;
 
-  // Environmental sensors (HS3003 + LPS22HB)
+  // Environmental sensor (LPS22HB barometer; HS3003 humidity/temp disabled)
   bool     envOk           = false;
   bool     baroOk          = false;
   float    hullTempC       = 0.0f;
@@ -122,10 +121,6 @@ public:
 
     initQmcCompass();
 
-    if (HS300x.begin()) {
-      envOk = true;
-      Serial.println("[ENV] HS3003 hull temp/humidity sensor ready.");
-    }
     if (BARO.begin()) {
       baroOk = true;
       Serial.println("[ENV] LPS22HB barometer ready.");
@@ -390,7 +385,11 @@ private:
         IMU.readAcceleration(ax, ay, az);
         rollDeg  = atan2f(ay, az) * (float)(180.0 / M_PI);
         pitchDeg = atan2f(-ax, sqrtf(ay * ay + az * az)) * (float)(180.0 / M_PI);
+#if TILT_SAFETY_ENABLED
         tiltAlert = (fabsf(rollDeg) > TILT_SAFETY_DEG) || (fabsf(pitchDeg) > TILT_SAFETY_DEG);
+#else
+        tiltAlert = false;
+#endif
       }
 
       float gx = 0.0f, gy = 0.0f, gz = 0.0f;
@@ -407,17 +406,10 @@ private:
     uint32_t now = millis();
     if (now - lastEnvMs < 2000) return;
     lastEnvMs = now;
-    // Stagger blocking I2C sensor reads (1 per 2s tick) and drain GNSS UART around each read
+    // Read barometer only (HS3003 humidity/temp disabled); drain GNSS UART around the read
     // so the 256B gpsSerial RX buffer at 115200 baud does not overflow.
     pollGnssSerial();
-    if (envStep == 0) {
-      if (envOk) hullTempC = HS300x.readTemperature();
-    } else if (envStep == 1) {
-      if (envOk) hullHumPct = HS300x.readHumidity();
-    } else {
-      if (baroOk) baroKpa = BARO.readPressure();
-    }
-    envStep = (envStep + 1) % 3;
+    if (baroOk) baroKpa = BARO.readPressure();
     pollGnssSerial();
   }
 

@@ -11,7 +11,7 @@
 
 // ── Active Radio Link (MUST match SWAMN_Boat_ESP32) ────────────
 #ifndef SWAMN_ACTIVE_LINK
-#define SWAMN_ACTIVE_LINK       SWAMN_LINK_ESPNOW
+#define SWAMN_ACTIVE_LINK       SWAMN_LINK_LORA
 #endif
 
 // ── Shore SoftAP Credentials ───────────────────────────────────
@@ -46,8 +46,8 @@
 // ── Radio Scheduling & Retry Constants ─────────────────────────
 #define DRIVE_MIN_INTERVAL_MS   ((SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? 60UL : 45UL)
 #define HEARTBEAT_INTERVAL_MS   650UL
-#define RELIABLE_RETRY_MS       ((SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? 500UL : 160UL)
-#define RELIABLE_MAX_RETRIES    3
+#define RELIABLE_RETRY_MS       ((SWAMN_ACTIVE_LINK == SWAMN_LINK_LORA) ? 700UL : 160UL)
+#define RELIABLE_MAX_RETRIES    5
 #define LINK_TIMEOUT_MS         8000UL
 #define MAX_WAYPOINTS           32
 

@@ -926,13 +926,21 @@ def api_home_set():
     q, j = _req_payload()
     lat = q.get("lat", j.get("lat"))
     lon = q.get("lon", j.get("lon"))
-    params = {"lat": lat, "lon": lon} if (lat is not None and lon is not None) else None
-    resp, code = _proxy_board("motor", "/home/set", method="GET", params=params, timeout=3.0)
+    heading = q.get("heading", j.get("heading"))
+    params = {}
+    if lat is not None and lon is not None:
+        params["lat"] = lat
+        params["lon"] = lon
+    if heading is not None and heading != "":
+        params["heading"] = heading
+    resp, code = _proxy_board("motor", "/home/set", method="GET", params=params or None, timeout=3.0)
     data = resp.get_json(silent=True) or {}
     if data.get("lat") is not None and data.get("lon") is not None and code == 200:
         with _cfg_lock:
             cfg["home_lat"] = float(data["lat"])
             cfg["home_lon"] = float(data["lon"])
+            if data.get("heading") is not None:
+                cfg["home_heading"] = float(data["heading"])
             save_config(cfg)
     return resp, code
 
@@ -3525,8 +3533,8 @@ function initMap() {
   mapMarker = L.circleMarker([0,0], {
     radius:9, color:'#14C8F7', fillColor:'#2CE0FF', fillOpacity:.95, weight:2
   }).addTo(map);
-  pathLine = L.polyline([], {color:'#007AD9', weight:2.5, opacity:.75}).addTo(map);
-  wpLine   = L.polyline([], {color:'#2CE0FF', weight:3, dashArray:'6 6', opacity:.9}).addTo(map);
+  pathLine = L.polyline([], {color:'#007AD9', weight:2.5, dashArray:'4 6', opacity:.65}).addTo(map);
+  wpLine   = L.polyline([], {color:'#2CE0FF', weight:2.5, dashArray:'6 8', opacity:.75}).addTo(map);
   wpLayer  = L.layerGroup().addTo(map);
 
   map.on('click', ev => {
