@@ -109,48 +109,134 @@ DEFAULT_CONFIG = {
     "last_path_file":     "",
     "home_lat":           0.0,
     "home_lon":           0.0,
+    "ui_theme":           "light",
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  Theme — SWAMN Dark Obsidian  (true dark surfaces + SWAMN logo accents)
+#  Theme System — Warm Analog Hardware (Teenage Engineering / Braun)
+#    "light" : Matte Stone Cream Chassis (default)
+#    "dark"  : TX-6 Charcoal Field Edition
 # ─────────────────────────────────────────────────────────────────────────────
-BG      = "#090A0E"          # true deep obsidian canvas
-PANEL   = "#0F1117"          # dark charcoal sidebar & header
-CARD    = "#141720"          # dark card surface
-CARD2   = "#1B1F2B"          # elevated control & input surface
-BORDER  = "#232838"          # subtle dark hairline border
-BORDER2 = "#2E354A"          # interactive control border
-AZURE   = "#013A8A"          # SWAMN vortex deep cobalt
-AZURE2  = "#007AD9"          # SWAMN vortex azure
-ACCENT  = "#14C8F7"          # SWAMN aqua telemetry highlight
-ACCENT2 = "#38BDF8"          # crisp sky-cyan active indicator
-SUCCESS = "#10B981"          # nominal emerald
-WARN    = "#F59E0B"          # caution amber
-DANGER  = "#EF4444"          # critical red
-TEXT    = "#F4F6FA"          # crisp ice-white primary text
-DIM     = "#8D96A8"          # neutral cool-slate secondary text
-MUTED   = "#252B3B"          # pressed state
-GLOW    = "rgba(20, 200, 247, 0.16)"
+THEMES = {
+    "light": {
+        "BG": "#ECEAE4",
+        "GRAIN": (0, 0, 0, 6),            # 1px rgba(0,0,0,0.018-0.024) on 4x4 grid
+        "GRILLE": (24, 24, 22, 34),       # perforated speaker grille dot
+        "TICK": "#A8A397",
+        "PANEL": "#F4F2ED",
+        "CARD": "#F4F2ED",
+        "CARD2": "#DFDCD4",
+        "KEYCAP": "#F6F4EF",
+        "KEYCAP_HOVER": "#FFFFFF",
+        "KEYCAP_LIP": "#B8B3A6",
+        "KEYCAP_TOP": "rgba(255,255,255,216)",
+        "BORDER": "#C9C5BA",
+        "BORDER2": "#A8A397",
+        "AZURE": "#B53609",
+        "AZURE2": "#F2541B",
+        "ACCENT": "#F2541B",
+        "ACCENT_HOVER": "#FF652C",
+        "ACCENT_PRESSED": "#D94412",
+        "ACCENT_LIP": "#B53609",
+        "ACCENT_SOFT": "rgba(242,84,27,30)",
+        "ACCENT2": "#D94412",
+        "LCD_BG": "#1B1E1A",
+        "LCD_BORDER": "#333731",
+        "LCD_TEXT": "#B7D3A8",
+        "LCD_DIM": "#6C7D63",
+        "SUCCESS": "#2E9B52",
+        "WARN": "#E08A0D",
+        "DANGER": "#D63A2E",
+        "TEXT": "#181816",
+        "INK2": "#58554E",
+        "DIM": "#858178",
+        "MUTED": "#DFDCD4",
+        "GLOW": "rgba(242,84,27,0.12)",
+        "PRIMARY_TEXT": "#FFFBF7",
+        "NOTCH": "#FFFFFF",
+    },
+    "dark": {
+        "BG": "#1C1C1A",
+        "GRAIN": (255, 255, 255, 6),
+        "GRILLE": (242, 240, 234, 28),
+        "TICK": "#505049",
+        "PANEL": "#242421",
+        "CARD": "#242421",
+        "CARD2": "#141412",
+        "KEYCAP": "#2C2C28",
+        "KEYCAP_HOVER": "#363631",
+        "KEYCAP_LIP": "#0F0F0D",
+        "KEYCAP_TOP": "rgba(255,255,255,22)",
+        "BORDER": "#383833",
+        "BORDER2": "#505049",
+        "AZURE": "#8E2806",
+        "AZURE2": "#F2541B",
+        "ACCENT": "#F2541B",
+        "ACCENT_HOVER": "#FF652C",
+        "ACCENT_PRESSED": "#D94412",
+        "ACCENT_LIP": "#8E2806",
+        "ACCENT_SOFT": "rgba(242,84,27,36)",
+        "ACCENT2": "#F2541B",
+        "LCD_BG": "#0F120E",
+        "LCD_BORDER": "#2E322C",
+        "LCD_TEXT": "#B7D3A8",
+        "LCD_DIM": "#6C7D63",
+        "SUCCESS": "#2E9B52",
+        "WARN": "#E08A0D",
+        "DANGER": "#D63A2E",
+        "TEXT": "#F2F0EA",
+        "INK2": "#ABA89E",
+        "DIM": "#79766D",
+        "MUTED": "#141412",
+        "GLOW": "rgba(242,84,27,0.16)",
+        "PRIMARY_TEXT": "#FFFBF7",
+        "NOTCH": "#F2F0EA",
+    },
+}
 
-STYLE = f"""
+CURRENT_THEME = "light"
+MONO_FONT = "'IBM Plex Mono', 'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
+UI_FONT = "'Space Grotesk', 'Segoe UI', 'Inter', Arial, sans-serif"
+
+# Active theme palette globals (kept in sync by apply_theme)
+BG = PANEL = CARD = CARD2 = KEYCAP = KEYCAP_HOVER = KEYCAP_LIP = KEYCAP_TOP = ""
+BORDER = BORDER2 = AZURE = AZURE2 = ACCENT = ACCENT_HOVER = ACCENT_PRESSED = ""
+ACCENT_LIP = ACCENT_SOFT = ACCENT2 = LCD_BG = LCD_BORDER = LCD_TEXT = LCD_DIM = ""
+SUCCESS = WARN = DANGER = TEXT = INK2 = DIM = MUTED = GLOW = PRIMARY_TEXT = ""
+NOTCH = TICK = ""
+GRAIN_RGBA = (0, 0, 0, 6)
+GRILLE_RGBA = (24, 24, 22, 34)
+STYLE = ""
+
+
+def _build_stylesheet() -> str:
+    return f"""
 * {{
-    font-family: 'Segoe UI', 'Inter', 'SF Pro Display', Arial, sans-serif;
-    font-size: 13px;
+    font-family: {UI_FONT};
+    font-size: 12.5px;
 }}
 
 QMainWindow, QStackedWidget {{ background: {BG}; }}
 QDialog     {{ background: {BG}; color: {TEXT}; }}
 QWidget     {{ background: transparent; color: {TEXT}; }}
+
 QScrollBar:vertical {{
-    background: transparent; width: 6px; border-radius: 3px;
+    background: {CARD2}; width: 6px; border-radius: 3px;
 }}
 QScrollBar::handle:vertical {{
     background: {BORDER2}; border-radius: 3px; min-height: 24px;
 }}
 QScrollBar::handle:vertical:hover {{ background: {ACCENT}; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar:horizontal {{
+    background: {CARD2}; height: 6px; border-radius: 3px;
+}}
+QScrollBar::handle:horizontal {{
+    background: {BORDER2}; border-radius: 3px; min-width: 24px;
+}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 
-/* ── Sidebar & Header ───────────────────────────────────────────────────── */
+/* ── Left Tool Rail & Top Titlebar ──────────────────────────────────────── */
 QFrame#sidebar {{
     background: {PANEL};
     border-right: 1px solid {BORDER};
@@ -159,214 +245,378 @@ QFrame#header_bar {{
     background: {PANEL};
     border-bottom: 1px solid {BORDER};
 }}
+QFrame#status_bar {{
+    background: {PANEL};
+    border-top: 1px solid {BORDER};
+}}
 
-/* ── Cards ──────────────────────────────────────────────────────────────── */
+/* ── Raised Module Panels (Cards) ───────────────────────────────────────── */
 QFrame#card {{
     background: {CARD};
     border: 1px solid {BORDER};
-    border-radius: 10px;
+    border-bottom: 2px solid {BORDER2};
+    border-radius: 6px;
 }}
 QFrame#card_accent {{
-    background: rgba(0, 122, 217, 22);
-    border: 1px solid rgba(20, 200, 247, 85);
-    border-radius: 10px;
+    background: {ACCENT_SOFT};
+    border: 1px solid {ACCENT};
+    border-radius: 6px;
+}}
+
+/* ── Recessed Wells ─────────────────────────────────────────────────────── */
+QFrame#recessed_well {{
+    background: {CARD2};
+    border: 1px solid {BORDER};
+    border-radius: 5px;
 }}
 
 /* ── Labels ─────────────────────────────────────────────────────────────── */
 QLabel#brand {{
     color: {TEXT};
-    font-size: 18px;
+    font-family: {UI_FONT};
+    font-size: 16px;
     font-weight: 800;
-    letter-spacing: 4px;
+    letter-spacing: 3px;
 }}
-QLabel#tagline  {{ color: {ACCENT}; font-size: 9px; font-weight: 700; letter-spacing: 1.6px; }}
-QLabel#title    {{ color: {TEXT}; font-size: 19px; font-weight: 700; letter-spacing: 0.2px; }}
-QLabel#section  {{ color: {DIM}; font-size: 10px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; }}
-QLabel#metric   {{ color: {TEXT}; font-size: 20px; font-weight: 700; }}
-QLabel#metric_sub {{ color: {DIM}; font-size: 11px; }}
+QLabel#tagline {{
+    color: {ACCENT};
+    font-family: {MONO_FONT};
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+}}
+QLabel#title {{
+    color: {TEXT};
+    font-family: {UI_FONT};
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+}}
+QLabel#section {{
+    color: {DIM};
+    font-family: {MONO_FONT};
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+}}
+QLabel#metric {{
+    color: {TEXT};
+    font-family: {MONO_FONT};
+    font-size: 18px;
+    font-weight: 700;
+}}
+QLabel#metric_sub {{
+    color: {INK2};
+    font-family: {MONO_FONT};
+    font-size: 10px;
+    letter-spacing: 0.4px;
+}}
 
-/* ── Buttons (default) ──────────────────────────────────────────────────── */
+/* ── Physical Keycap Buttons (default) ──────────────────────────────────── */
 QPushButton {{
-    background: {CARD2};
+    background: {KEYCAP};
     color: {TEXT};
     border: 1px solid {BORDER2};
-    border-radius: 7px;
-    padding: 6px 13px;
+    border-top: 1px solid {KEYCAP_TOP};
+    border-bottom: 3px solid {KEYCAP_LIP};
+    border-radius: 5px;
+    padding: 5px 12px 4px 12px;
+    font-family: {UI_FONT};
     font-weight: 600;
-    font-size: 12px;
+    font-size: 11.5px;
 }}
 QPushButton:hover {{
-    background: #23293A;
-    border-color: {ACCENT};
-    color: #FFFFFF;
-}}
-QPushButton:pressed {{ background: {MUTED}; }}
-
-/* ── Nav buttons ────────────────────────────────────────────────────────── */
-QPushButton#nav {{
-    background: transparent;
-    border: none;
-    border-left: 3px solid transparent;
-    border-radius: 7px;
-    color: {DIM};
-    text-align: left;
-    padding: 0 12px;
-    font-size: 12.5px;
-    font-weight: 600;
-}}
-QPushButton#nav:hover {{
-    background: rgba(20, 200, 247, 14);
+    background: {KEYCAP_HOVER};
+    border-color: {BORDER2};
+    border-bottom: 3px solid {KEYCAP_LIP};
     color: {TEXT};
 }}
+QPushButton:pressed {{
+    background: {CARD2};
+    border: 1px solid {BORDER2};
+    border-bottom: 1px solid {KEYCAP_LIP};
+    padding-top: 7px;
+    padding-bottom: 2px;
+}}
+QPushButton:disabled {{
+    background: {CARD2};
+    color: {DIM};
+    border: 1px solid {BORDER};
+    border-bottom: 1px solid {BORDER};
+}}
+
+/* ── Left Tool Rail Nav Keycaps ─────────────────────────────────────────── */
+QPushButton#nav {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-bottom: 2px solid transparent;
+    border-left: 3px solid transparent;
+    border-radius: 5px;
+    color: {INK2};
+    text-align: left;
+    padding: 0 10px;
+    font-family: {MONO_FONT};
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.8px;
+}}
+QPushButton#nav:hover {{
+    background: {CARD2};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    border-left: 3px solid {BORDER2};
+}}
 QPushButton#nav[active="true"] {{
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-                stop:0 rgba(20,200,247,30), stop:1 rgba(0,122,217,12));
-    border: none;
+    background: {KEYCAP};
+    border: 1px solid {BORDER2};
+    border-bottom: 2px solid {KEYCAP_LIP};
     border-left: 3px solid {ACCENT};
     color: {TEXT};
     font-weight: 700;
 }}
 
-/* ── Accent button variants ─────────────────────────────────────────────── */
+/* ── Accent Keycap Variants ─────────────────────────────────────────────── */
 QPushButton#primary {{
-    background: {AZURE2};
-    color: #FFFFFF;
-    border: 1px solid rgba(56, 189, 248, 120);
+    background: {ACCENT};
+    color: {PRIMARY_TEXT};
+    border: 1px solid {ACCENT_LIP};
+    border-top: 1px solid rgba(255,255,255,80);
+    border-bottom: 3px solid {ACCENT_LIP};
     font-weight: 700;
-    border-radius: 7px;
+    border-radius: 5px;
 }}
 QPushButton#primary:hover {{
-    background: #0C8CE9;
-    border-color: {ACCENT};
-    color: #FFFFFF;
+    background: {ACCENT_HOVER};
+    color: {PRIMARY_TEXT};
+    border-bottom: 3px solid {ACCENT_LIP};
 }}
-QPushButton#aqua {{
-    background: rgba(20, 200, 247, 20);
-    color: {ACCENT2};
-    border: 1px solid rgba(20, 200, 247, 95);
-    font-weight: 700;
-    border-radius: 7px;
-}}
-QPushButton#aqua:hover {{
-    background: rgba(20, 200, 247, 42);
-    border-color: {ACCENT};
-    color: #FFFFFF;
-}}
-QPushButton#danger {{
-    background: rgba(239, 68, 68, 22);
-    color: #FCA5A5;
-    border: 1px solid rgba(239, 68, 68, 100);
-}}
-QPushButton#danger:hover {{
-    background: rgba(239, 68, 68, 52);
-    border-color: {DANGER};
-    color: #FFFFFF;
-}}
-QPushButton#success {{
-    background: rgba(16, 185, 129, 20);
-    color: #6EE7B7;
-    border: 1px solid rgba(16, 185, 129, 95);
-}}
-QPushButton#success:hover {{
-    background: rgba(16, 185, 129, 46);
-    border-color: {SUCCESS};
-    color: #FFFFFF;
-}}
-QPushButton#warn {{
-    background: rgba(245, 158, 11, 20);
-    color: #FCD34D;
-    border: 1px solid rgba(245, 158, 11, 95);
-}}
-QPushButton#warn:hover {{
-    background: rgba(245, 158, 11, 46);
-    border-color: {WARN};
-    color: #FFFFFF;
+QPushButton#primary:pressed {{
+    background: {ACCENT_PRESSED};
+    border-bottom: 1px solid {ACCENT_LIP};
+    padding-top: 7px;
+    padding-bottom: 2px;
 }}
 
-/* ── Inputs ─────────────────────────────────────────────────────────────── */
+QPushButton#aqua {{
+    background: {KEYCAP};
+    color: {ACCENT2};
+    border: 1px solid {ACCENT};
+    border-bottom: 3px solid {ACCENT_LIP};
+    font-weight: 700;
+    border-radius: 5px;
+}}
+QPushButton#aqua:hover {{
+    background: {ACCENT_SOFT};
+    color: {ACCENT2};
+}}
+QPushButton#aqua:pressed {{
+    border-bottom: 1px solid {ACCENT_LIP};
+    padding-top: 7px;
+    padding-bottom: 2px;
+}}
+
+QPushButton#danger {{
+    background: {KEYCAP};
+    color: {DANGER};
+    border: 1px solid {DANGER};
+    border-bottom: 3px solid #8F221A;
+    font-weight: 700;
+    border-radius: 5px;
+}}
+QPushButton#danger:hover {{
+    background: rgba(214,58,46,24);
+    color: {DANGER};
+}}
+QPushButton#danger:pressed {{
+    border-bottom: 1px solid #8F221A;
+    padding-top: 7px;
+    padding-bottom: 2px;
+}}
+
+QPushButton#success {{
+    background: {KEYCAP};
+    color: {SUCCESS};
+    border: 1px solid {SUCCESS};
+    border-bottom: 3px solid #1E6B37;
+    font-weight: 700;
+    border-radius: 5px;
+}}
+QPushButton#success:hover {{
+    background: rgba(46,155,82,24);
+    color: {SUCCESS};
+}}
+QPushButton#success:pressed {{
+    border-bottom: 1px solid #1E6B37;
+    padding-top: 7px;
+    padding-bottom: 2px;
+}}
+
+QPushButton#warn {{
+    background: {KEYCAP};
+    color: {WARN};
+    border: 1px solid {WARN};
+    border-bottom: 3px solid #965B05;
+    font-weight: 700;
+    border-radius: 5px;
+}}
+QPushButton#warn:hover {{
+    background: rgba(224,138,13,26);
+    color: {WARN};
+}}
+QPushButton#warn:pressed {{
+    border-bottom: 1px solid #965B05;
+    padding-top: 7px;
+    padding-bottom: 2px;
+}}
+
+/* ── Recessed Inputs ────────────────────────────────────────────────────── */
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     background: {CARD2};
     border: 1px solid {BORDER2};
-    border-radius: 7px;
+    border-radius: 4px;
     color: {TEXT};
-    padding: 6px 10px;
+    padding: 5px 9px;
+    font-family: {MONO_FONT};
+    font-size: 11.5px;
     selection-background-color: {ACCENT};
+    selection-color: {PRIMARY_TEXT};
 }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
     border: 1px solid {ACCENT};
-    background: #202535;
+    background: {KEYCAP};
 }}
-QComboBox::drop-down {{ border: none; padding-right: 8px; }}
+QComboBox::drop-down {{ border: none; padding-right: 6px; }}
 QComboBox QAbstractItemView {{
-    background: {CARD2}; border: 1px solid {BORDER2}; color: {TEXT};
-    selection-background-color: {ACCENT}; selection-color: {BG};
-    border-radius: 6px;
+    background: {PANEL};
+    border: 1px solid {BORDER2};
+    color: {TEXT};
+    selection-background-color: {ACCENT};
+    selection-color: {PRIMARY_TEXT};
+    border-radius: 4px;
 }}
 
-/* ── Log / terminal box ─────────────────────────────────────────────────── */
+/* ── Recessed OLED/LCD Log Terminal ─────────────────────────────────────── */
 QTextEdit {{
-    background: #0B0C10;
-    border: 1px solid {BORDER};
-    border-radius: 8px;
-    color: {ACCENT2};
-    font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, 'Courier New', monospace;
+    background: {LCD_BG};
+    border: 1px solid {LCD_BORDER};
+    border-radius: 5px;
+    color: {LCD_TEXT};
+    font-family: {MONO_FONT};
     font-size: 11px;
-    padding: 8px 10px;
-    line-height: 1.45;
+    padding: 6px 10px;
 }}
 
-/* ── Tables ─────────────────────────────────────────────────────────────── */
+/* ── Data Tables ────────────────────────────────────────────────────────── */
 QTableWidget {{
-    background: #0D0F14;
+    background: {CARD};
     border: 1px solid {BORDER};
-    border-radius: 8px;
+    border-radius: 5px;
     gridline-color: {BORDER};
     color: {TEXT};
+    font-family: {MONO_FONT};
+    font-size: 11px;
 }}
 QHeaderView::section {{
     background: {CARD2};
-    color: {DIM};
+    color: {INK2};
     border: none;
-    padding: 7px 8px;
+    border-bottom: 1px solid {BORDER2};
+    padding: 6px 8px;
+    font-family: {MONO_FONT};
     font-weight: 700;
-    font-size: 10px;
+    font-size: 9.5px;
     letter-spacing: 1px;
 }}
 
-/* ── Misc ───────────────────────────────────────────────────────────────── */
-QCheckBox {{ color: {TEXT}; spacing: 7px; font-size: 12px; }}
+/* ── Checkboxes ─────────────────────────────────────────────────────────── */
+QCheckBox {{
+    color: {TEXT};
+    spacing: 7px;
+    font-family: {MONO_FONT};
+    font-size: 11px;
+}}
 QCheckBox::indicator {{
-    width: 15px; height: 15px;
-    border: 1px solid {BORDER2}; border-radius: 4px;
+    width: 14px; height: 14px;
+    border: 1px solid {BORDER2};
+    border-radius: 3px;
     background: {CARD2};
 }}
 QCheckBox::indicator:checked {{
-    background: {ACCENT}; border-color: {ACCENT};
-}}
-QSlider::groove:horizontal {{
-    background: {CARD2}; height: 5px; border-radius: 3px;
-}}
-QSlider::handle:horizontal {{
     background: {ACCENT};
-    border: 2px solid {BG};
-    width: 16px; height: 16px;
-    margin: -6px 0; border-radius: 8px;
+    border-color: {ACCENT_LIP};
 }}
-QSlider::sub-page:horizontal {{
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-                stop:0 {AZURE2}, stop:1 {ACCENT});
+
+/* ── Mixing-Console Fader Sliders ───────────────────────────────────────── */
+QSlider::groove:horizontal {{
+    background: {CARD2};
+    border: 1px solid {BORDER};
+    height: 6px;
     border-radius: 3px;
 }}
+QSlider::sub-page:horizontal {{
+    background: {ACCENT};
+    height: 6px;
+    border-radius: 3px;
+}}
+QSlider::handle:horizontal {{
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
+        stop:0 {TEXT}, stop:0.42 {TEXT},
+        stop:0.45 {NOTCH}, stop:0.55 {NOTCH},
+        stop:0.58 {TEXT}, stop:1 {TEXT});
+    border: 1px solid {BORDER2};
+    width: 16px;
+    height: 20px;
+    margin: -8px 0;
+    border-radius: 2px;
+}}
+QSlider::handle:horizontal:hover {{
+    border-color: {ACCENT};
+}}
+
+/* ── Progress / Signal Bar ──────────────────────────────────────────────── */
 QProgressBar {{
-    background: {CARD2}; border: 1px solid {BORDER}; border-radius: 5px;
-    color: {TEXT}; text-align: center; font-size: 11px; font-weight: 600;
+    background: {CARD2};
+    border: 1px solid {BORDER2};
+    border-radius: 4px;
+    color: {TEXT};
+    text-align: center;
+    font-family: {MONO_FONT};
+    font-size: 10px;
+    font-weight: 700;
 }}
 QProgressBar::chunk {{
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-                stop:0 {AZURE2}, stop:1 {ACCENT});
-    border-radius: 5px;
+    background: {ACCENT};
+    border-radius: 3px;
 }}
 """
+
+
+def apply_theme(name: str) -> str:
+    """Activate 'light' (Matte Stone Cream) or 'dark' (TX-6 Charcoal) theme."""
+    global CURRENT_THEME, BG, PANEL, CARD, CARD2, KEYCAP, KEYCAP_HOVER, KEYCAP_LIP
+    global KEYCAP_TOP, BORDER, BORDER2, AZURE, AZURE2, ACCENT, ACCENT_HOVER
+    global ACCENT_PRESSED, ACCENT_LIP, ACCENT_SOFT, ACCENT2, LCD_BG, LCD_BORDER
+    global LCD_TEXT, LCD_DIM, SUCCESS, WARN, DANGER, TEXT, INK2, DIM, MUTED
+    global GLOW, PRIMARY_TEXT, NOTCH, TICK, GRAIN_RGBA, GRILLE_RGBA, STYLE
+    key = "dark" if str(name).lower() == "dark" else "light"
+    t = THEMES[key]
+    CURRENT_THEME = key
+    BG = t["BG"]; PANEL = t["PANEL"]; CARD = t["CARD"]; CARD2 = t["CARD2"]
+    KEYCAP = t["KEYCAP"]; KEYCAP_HOVER = t["KEYCAP_HOVER"]; KEYCAP_LIP = t["KEYCAP_LIP"]
+    KEYCAP_TOP = t["KEYCAP_TOP"]; BORDER = t["BORDER"]; BORDER2 = t["BORDER2"]
+    AZURE = t["AZURE"]; AZURE2 = t["AZURE2"]; ACCENT = t["ACCENT"]
+    ACCENT_HOVER = t["ACCENT_HOVER"]; ACCENT_PRESSED = t["ACCENT_PRESSED"]
+    ACCENT_LIP = t["ACCENT_LIP"]; ACCENT_SOFT = t["ACCENT_SOFT"]; ACCENT2 = t["ACCENT2"]
+    LCD_BG = t["LCD_BG"]; LCD_BORDER = t["LCD_BORDER"]; LCD_TEXT = t["LCD_TEXT"]
+    LCD_DIM = t["LCD_DIM"]; SUCCESS = t["SUCCESS"]; WARN = t["WARN"]; DANGER = t["DANGER"]
+    TEXT = t["TEXT"]; INK2 = t["INK2"]; DIM = t["DIM"]; MUTED = t["MUTED"]
+    GLOW = t["GLOW"]; PRIMARY_TEXT = t["PRIMARY_TEXT"]; NOTCH = t["NOTCH"]
+    TICK = t["TICK"]; GRAIN_RGBA = t["GRAIN"]; GRILLE_RGBA = t["GRILLE"]
+    STYLE = _build_stylesheet()
+    return key
+
+
+apply_theme("light")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -783,119 +1033,433 @@ class Signals(QObject):
 # ─────────────────────────────────────────────────────────────────────────────
 #  Small reusable widgets
 # ─────────────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+#  Tactile Hardware Widgets (Teenage Engineering / Braun)
+# ─────────────────────────────────────────────────────────────────────────────
+_DOT_FONT_3X5 = {
+    "A": ["010", "101", "111", "101", "101"],
+    "B": ["110", "101", "110", "101", "110"],
+    "C": ["011", "100", "100", "100", "011"],
+    "D": ["110", "101", "101", "101", "110"],
+    "E": ["111", "100", "110", "100", "111"],
+    "F": ["111", "100", "110", "100", "100"],
+    "G": ["011", "100", "101", "101", "011"],
+    "H": ["101", "101", "111", "101", "101"],
+    "I": ["111", "010", "010", "010", "111"],
+    "J": ["001", "001", "001", "101", "010"],
+    "K": ["101", "101", "110", "101", "101"],
+    "L": ["100", "100", "100", "100", "111"],
+    "M": ["101", "111", "101", "101", "101"],
+    "N": ["110", "101", "101", "101", "101"],
+    "O": ["010", "101", "101", "101", "010"],
+    "P": ["110", "101", "110", "100", "100"],
+    "Q": ["010", "101", "101", "111", "001"],
+    "R": ["110", "101", "110", "101", "101"],
+    "S": ["011", "100", "010", "001", "110"],
+    "T": ["111", "010", "010", "010", "010"],
+    "U": ["101", "101", "101", "101", "010"],
+    "V": ["101", "101", "101", "101", "010"],
+    "W": ["101", "101", "101", "111", "101"],
+    "X": ["101", "101", "010", "101", "101"],
+    "Y": ["101", "101", "010", "010", "010"],
+    "Z": ["111", "001", "010", "100", "111"],
+    "0": ["111", "101", "101", "101", "111"],
+    "1": ["010", "110", "010", "010", "111"],
+    "2": ["110", "001", "010", "100", "111"],
+    "3": ["110", "001", "010", "001", "110"],
+    "4": ["101", "101", "111", "001", "001"],
+    "5": ["111", "100", "110", "001", "110"],
+    "6": ["011", "100", "111", "101", "111"],
+    "7": ["111", "001", "010", "010", "010"],
+    "8": ["111", "101", "111", "101", "111"],
+    "9": ["111", "101", "111", "001", "110"],
+    ":": ["0", "1", "0", "1", "0"],
+    "-": ["00", "00", "11", "00", "00"],
+    ".": ["0", "0", "0", "0", "1"],
+    "/": ["001", "001", "010", "100", "100"],
+    " ": ["00", "00", "00", "00", "00"],
+}
+
+
+class ChassisWidget(QWidget):
+    """Matte hardware chassis with 4x4 radial dot grain and corner ticks."""
+    def __init__(self, corner_ticks: bool = False, parent=None):
+        super().__init__(parent)
+        self._corner_ticks = corner_ticks
+        self._grain_tile = None
+        self._grain_theme = None
+
+    def _ensure_grain_tile(self):
+        if self._grain_tile is not None and self._grain_theme == CURRENT_THEME:
+            return self._grain_tile
+        tile = QPixmap(4, 4)
+        tile.fill(QColor(BG))
+        p = QPainter(tile)
+        r, g, b, a = GRAIN_RGBA
+        p.fillRect(0, 0, 1, 1, QColor(r, g, b, a))
+        p.end()
+        self._grain_tile = tile
+        self._grain_theme = CURRENT_THEME
+        return tile
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.drawTiledPixmap(self.rect(), self._ensure_grain_tile())
+        if self._corner_ticks:
+            p.setPen(QPen(QColor(TICK), 1))
+            w, h = self.width(), self.height()
+            d, m = 9, 5
+            # Top-left
+            p.drawLine(m, m, m + d, m); p.drawLine(m, m, m, m + d)
+            # Top-right
+            p.drawLine(w - m, m, w - m - d, m); p.drawLine(w - m, m, w - m, m + d)
+            # Bottom-left
+            p.drawLine(m, h - m, m + d, h - m); p.drawLine(m, h - m, m, h - m - d)
+            # Bottom-right
+            p.drawLine(w - m, h - m, w - m - d, h - m); p.drawLine(w - m, h - m, w - m, h - m - d)
+        p.end()
+
+
+class SpeakerGrille(QWidget):
+    """Perforated 5x5 hardware speaker grille pattern."""
+    def __init__(self, height: int = 24, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(height)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r, g, b, a = GRILLE_RGBA
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(r, g, b, a))
+        step = 5
+        for y in range(4, self.height() - 2, step):
+            for x in range(4, self.width() - 2, step):
+                p.drawEllipse(QPointF(x, y), 1.0, 1.0)
+        p.end()
+
+
+class DotMatrixDisplay(QWidget):
+    """Interactive 31x7 circular LED dot-matrix display (~12 fps, pauses when hidden)."""
+    MODES = ("TEXT", "WAVE", "CLOCK", "SCAN")
+
+    def __init__(self, text: str = "SWAMN  UNIT:SW-01  READY  ", parent=None):
+        super().__init__(parent)
+        self._cols = 31
+        self._rows = 7
+        self._mode_idx = 0
+        self._tick = 0
+        self._text = text
+        self._bitmap = self._encode_text(text)
+        self.setFixedSize(156, 36)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("31×7 LED Matrix — click to cycle mode (TEXT / WAVE / CLOCK / SCAN)")
+        self._timer = QTimer(self)
+        self._timer.setInterval(85)  # ~12 fps
+        self._timer.timeout.connect(self._step)
+        self._timer.start()
+
+    def set_text(self, text: str):
+        self._text = text
+        self._bitmap = self._encode_text(text)
+        self.update()
+
+    def _encode_text(self, text: str):
+        cols = []
+        for ch in text.upper():
+            glyph = _DOT_FONT_3X5.get(ch, _DOT_FONT_3X5[" "])
+            w = len(glyph[0])
+            for x in range(w):
+                cols.append([glyph[y][x] == "1" for y in range(5)])
+            cols.append([False] * 5)
+        return cols if cols else [[False] * 5]
+
+    def mousePressEvent(self, event):
+        self._mode_idx = (self._mode_idx + 1) % len(self.MODES)
+        self._tick = 0
+        self.update()
+        super().mousePressEvent(event)
+
+    def _step(self):
+        if not self.isVisible():
+            return
+        win = self.window()
+        if win is not None and win.isMinimized():
+            return
+        self._tick += 1
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        # Recessed bezel
+        p.setBrush(QColor(LCD_BG))
+        p.setPen(QPen(QColor(LCD_BORDER), 1))
+        p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 4, 4)
+
+        pad_x, pad_y = 6.0, 5.0
+        cell_w = (self.width() - pad_x * 2) / self._cols
+        cell_h = (self.height() - pad_y * 2) / self._rows
+        radius = min(cell_w, cell_h) * 0.34
+
+        unlit = QColor(183, 211, 168, 28)
+        lit_sage = QColor("#B7D3A8")
+        lit_orange = QColor("#F2541B")
+        mode = self.MODES[self._mode_idx]
+        clock_bmp = None
+        if mode == "CLOCK":
+            clock_bmp = self._encode_text(datetime.now().strftime("%H:%M:%S"))
+
+        for r in range(self._rows):
+            for c in range(self._cols):
+                on_color = unlit
+                if mode == "TEXT":
+                    if 1 <= r <= 5:
+                        src_c = (c + self._tick) % len(self._bitmap)
+                        if self._bitmap[src_c][r - 1]:
+                            on_color = lit_orange if (c < 2 or c > self._cols - 3) else lit_sage
+                elif mode == "WAVE":
+                    center = 3.0 + math.sin((c * 0.42) + self._tick * 0.45) * 2.2
+                    dist = abs(r - center)
+                    if dist < 0.7:
+                        on_color = lit_orange if c == (self._tick % self._cols) else lit_sage
+                    elif dist < 1.35:
+                        on_color = QColor(183, 211, 168, 120)
+                elif mode == "CLOCK" and clock_bmp:
+                    if 1 <= r <= 5 and c < len(clock_bmp):
+                        if clock_bmp[c][r - 1]:
+                            on_color = lit_orange if (self._tick // 6) % 2 == 0 and c in (7, 8, 17, 18) else lit_sage
+                elif mode == "SCAN":
+                    pos = self._tick % (self._cols * 2 - 2)
+                    head = pos if pos < self._cols else (self._cols * 2 - 2 - pos)
+                    dist = abs(c - head)
+                    if dist == 0 and 1 <= r <= 5:
+                        on_color = lit_orange
+                    elif dist <= 2 and 2 <= r <= 4:
+                        on_color = QColor(183, 211, 168, 150)
+                    elif dist <= 4 and r == 3:
+                        on_color = QColor(183, 211, 168, 80)
+
+                cx = pad_x + (c + 0.5) * cell_w
+                cy = pad_y + (r + 0.5) * cell_h
+                p.setPen(Qt.NoPen)
+                p.setBrush(on_color)
+                p.drawEllipse(QPointF(cx, cy), radius, radius)
+        p.end()
+
+
+class OledTelemetryStrip(QWidget):
+    """Recessed OLED/LCD telemetry strip with dot grid, scanlines, and mini signal meter."""
+    def __init__(self, text: str = "IDLE RTH: --:--", parent=None):
+        super().__init__(parent)
+        self._text = text
+        self._level = 0.0
+        self._phase = 0
+        self.setFixedSize(152, 30)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._timer = QTimer(self)
+        self._timer.setInterval(120)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def setText(self, text: str):
+        self._text = str(text)
+        self.update()
+
+    def set_level(self, level: float):
+        self._level = max(0.0, min(1.0, float(level)))
+        self.update()
+
+    def setStyleSheet(self, _):
+        # Preserve compatibility with existing callers; visual style is painted.
+        self.update()
+
+    def _tick(self):
+        if not self.isVisible():
+            return
+        self._phase += 1
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        # Recessed screen body
+        p.setBrush(QColor(LCD_BG))
+        p.setPen(QPen(QColor(LCD_BORDER), 1))
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 4, 4)
+
+        # Subtle 3x3 pixel grid + faint scanlines
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(183, 211, 168, 12))
+        for y in range(2, h - 1, 3):
+            p.drawRect(1, y, w - 2, 1)
+
+        # Mini animated signal meter (5 bars) on right
+        bars = 5
+        bx = w - 24
+        for i in range(bars):
+            bh = 4 + i * 3
+            by = h - 6 - bh
+            active = (self._level * bars > i) or (self._level == 0.0 and i == (self._phase // 3) % bars)
+            p.setBrush(QColor("#F2541B" if (active and i == 4) else ("#B7D3A8" if active else "#333731")))
+            p.drawRect(bx + i * 4, by, 2, bh)
+
+        # Phosphor glow readout text
+        f = QFont("IBM Plex Mono", 9, QFont.Bold)
+        f.setStyleHint(QFont.Monospace)
+        p.setFont(f)
+        p.setPen(QColor(183, 211, 168, 65))
+        p.drawText(QRectF(9, 1, w - 36, h), Qt.AlignVCenter | Qt.AlignLeft, self._text)
+        p.setPen(QColor(LCD_TEXT))
+        p.drawText(QRectF(8, 0, w - 36, h), Qt.AlignVCenter | Qt.AlignLeft, self._text)
+        p.end()
+
+
 class StatusDot(QWidget):
-    """Glowing status indicator dot."""
-    def __init__(self, color=DIM):
+    """Inset 6px hardware LED lamp with soft glow when active."""
+    def __init__(self, color=None):
         super().__init__()
-        self.color = QColor(color)
-        self.setFixedSize(14, 14)
+        self.color = QColor(color if color is not None else DIM)
+        self.setFixedSize(12, 12)
 
     def set_color(self, c):
-        self.color = QColor(c); self.update()
+        self.color = QColor(c)
+        self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        # Glow halo when not dim
-        if self.color.name().lower() != DIM.lower():
+        active = self.color.name().lower() not in (DIM.lower(), "#858178", "#79766d")
+        # Recessed bezel ring
+        p.setBrush(QColor(CARD2))
+        p.setPen(QPen(QColor(BORDER2), 1))
+        p.drawEllipse(QRectF(1, 1, 10, 10))
+        if active:
             glow = QColor(self.color)
-            glow.setAlpha(55)
-            p.setBrush(glow); p.setPen(Qt.NoPen)
-            p.drawEllipse(0, 0, 14, 14)
-        # Core dot
-        p.setBrush(self.color); p.setPen(Qt.NoPen)
-        p.drawEllipse(3, 3, 8, 8)
+            glow.setAlpha(75)
+            p.setBrush(glow)
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(QRectF(0.5, 0.5, 11, 11))
+        # Crisp 6px core lamp
+        p.setBrush(self.color if active else QColor(BORDER))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QRectF(3, 3, 6, 6))
+        if active:
+            p.setBrush(QColor(255, 255, 255, 145))
+            p.drawEllipse(QRectF(4.2, 4.0, 2.0, 1.6))
 
 
 class MetricCard(QFrame):
-    """Compact executive KPI card with subtle left accent indicator."""
+    """Compact analog telemetry module card with machined orange/status tick."""
     def __init__(self, title, value="--", subtitle=""):
         super().__init__()
         self.setObjectName("card")
         self.setMinimumWidth(115)
         lo = QVBoxLayout(self)
-        lo.setContentsMargins(14, 10, 14, 10)
+        lo.setContentsMargins(12, 8, 12, 8)
         lo.setSpacing(2)
 
         self._accent_color = ACCENT
-        title_lbl = QLabel(title.upper())
-        title_lbl.setObjectName("section")
+        self._title_lbl = QLabel(title.upper())
+        self._title_lbl.setObjectName("section")
         self._val = QLabel(value)
         self._val.setObjectName("metric")
-        self._val.setStyleSheet(f"color:{TEXT};font-size:20px;font-weight:700;")
+        self._val_color = None
         self._sub = QLabel(subtitle)
         self._sub.setObjectName("metric_sub")
-        for w in [title_lbl, self._val, self._sub]:
+        for w in [self._title_lbl, self._val, self._sub]:
             lo.addWidget(w)
 
     def set_value(self, value, subtitle=None, color=None):
         self._val.setText(str(value))
         if subtitle is not None:
             self._sub.setText(str(subtitle))
-        c = color or TEXT
-        self._val.setStyleSheet(f"color:{c};font-size:20px;font-weight:700;")
+        self._val_color = color
+        if color:
+            self._val.setStyleSheet(f"color:{color};font-family:{MONO_FONT};font-size:17px;font-weight:700;")
+        else:
+            self._val.setStyleSheet("")
 
     def paintEvent(self, event):
         super().paintEvent(event)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(self._accent_color))
-        p.setOpacity(0.85)
-        p.drawRoundedRect(0, 10, 3, max(8, self.height() - 20), 2, 2)
+        p.setBrush(QColor(ACCENT))
+        p.drawRect(1, 8, 3, max(8, self.height() - 18))
 
 
 class ModeIndicator(QFrame):
+    """Recessed OLED mode readout inside the left tool rail."""
     def __init__(self):
         super().__init__()
-        self.setObjectName("card")
+        self.setObjectName("recessed_well")
         lo = QVBoxLayout(self)
-        lo.setContentsMargins(14, 10, 14, 10)
-        lo.setSpacing(3)
-        lbl = QLabel("CURRENT MODE")
-        lbl.setObjectName("section")
+        lo.setContentsMargins(10, 8, 10, 8)
+        lo.setSpacing(2)
+        self._lbl = QLabel("SW-01 // MODE")
+        self._lbl.setAlignment(Qt.AlignCenter)
+        self._lbl.setObjectName("section")
         self._mode = QLabel("MANUAL")
         self._mode.setAlignment(Qt.AlignCenter)
-        f = self._mode.font()
-        f.setPointSize(13); f.setBold(True)
-        self._mode.setFont(f)
         self._sub = QLabel("")
         self._sub.setAlignment(Qt.AlignCenter)
-        self._sub.setObjectName("metric_sub")
-        for w in [lbl, self._mode, self._sub]:
+        for w in [self._lbl, self._mode, self._sub]:
             lo.addWidget(w)
+        self._current_mode = MODE_MANUAL
         self.set(MODE_MANUAL)
 
+    def refresh_theme(self):
+        self.setStyleSheet(
+            f"QFrame#recessed_well {{ background: {LCD_BG}; border: 1px solid {LCD_BORDER}; border-radius: 5px; }}"
+        )
+        self._lbl.setStyleSheet(f"color:{LCD_DIM};font-family:{MONO_FONT};font-size:8.5px;font-weight:700;letter-spacing:1.2px;")
+        self._sub.setStyleSheet(f"color:{LCD_DIM};font-family:{MONO_FONT};font-size:9px;letter-spacing:0.6px;")
+        self.set(self._current_mode)
+
     def set(self, mode):
-        c = {MODE_MANUAL: DIM, MODE_RECORD: WARN, MODE_REPLAY: ACCENT, MODE_RTH: DANGER}.get(mode, DIM)
+        self._current_mode = mode
+        self.setStyleSheet(
+            f"QFrame#recessed_well {{ background: {LCD_BG}; border: 1px solid {LCD_BORDER}; border-radius: 5px; }}"
+        )
+        self._lbl.setStyleSheet(f"color:{LCD_DIM};font-family:{MONO_FONT};font-size:8.5px;font-weight:700;letter-spacing:1.2px;")
+        c = {MODE_MANUAL: LCD_TEXT, MODE_RECORD: "#E08A0D", MODE_REPLAY: "#F2541B", MODE_RTH: "#D63A2E"}.get(mode, LCD_TEXT)
         s = {
-            MODE_MANUAL: "keyboard control",
-            MODE_RECORD: "recording path",
-            MODE_REPLAY: "autopilot active",
-            MODE_RTH:    "RETURNING TO HOME",
+            MODE_MANUAL: "MANUAL OVERRIDE",
+            MODE_RECORD: "RECORDING PATH",
+            MODE_REPLAY: "AUTOPILOT ACTIVE",
+            MODE_RTH:    "RETURN TO HOME",
         }.get(mode, "")
         self._mode.setText(mode.upper())
-        self._mode.setStyleSheet(f"color:{c};font-weight:800;")
+        self._mode.setStyleSheet(f"color:{c};font-family:{MONO_FONT};font-size:14px;font-weight:700;letter-spacing:1.6px;")
+        self._sub.setStyleSheet(f"color:{LCD_DIM};font-family:{MONO_FONT};font-size:9px;letter-spacing:0.6px;")
         self._sub.setText(s)
 
 
 def card(title=None):
-    """Create a styled card frame. Returns (frame, layout)."""
+    """Create a raised hardware module panel. Returns (frame, layout)."""
     frame = QFrame()
     frame.setObjectName("card")
     lo = QVBoxLayout(frame)
-    lo.setContentsMargins(16, 14, 16, 14)
-    lo.setSpacing(10)
+    lo.setContentsMargins(12, 10, 12, 10)
+    lo.setSpacing(8)
     if title:
         lbl = QLabel(title.upper())
         lbl.setObjectName("section")
+        lbl.setWordWrap(True)
         lo.addWidget(lbl)
     return frame, lo
 
 
-def small_label(text, color=DIM):
+def small_label(text, color=None):
     lbl = QLabel(text)
-    lbl.setStyleSheet(f"color:{color};font-size:11px;line-height:1.5;")
+    if color is not None:
+        lbl.setStyleSheet(f"color:{color};font-size:11px;")
+    else:
+        lbl.setObjectName("metric_sub")
     lbl.setWordWrap(True)
     return lbl
 
@@ -907,7 +1471,7 @@ def section_label(text):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  Sidebar
+#  Left Tool Rail (Sidebar)
 # ─────────────────────────────────────────────────────────────────────────────
 class Sidebar(QFrame):
     page_changed = pyqtSignal(int)
@@ -915,9 +1479,10 @@ class Sidebar(QFrame):
     def __init__(self):
         super().__init__()
         self.setObjectName("sidebar")
-        self.setFixedWidth(228)
+        self.setFixedWidth(226)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self._buttons = []
+        self._active_idx = 0
         self._build()
 
     def _build(self):
@@ -926,80 +1491,76 @@ class Sidebar(QFrame):
         lo.setSpacing(0)
 
         # ── Header / brand ────────────────────────────────────────────────
-        hdr = QWidget()
-        hdr.setObjectName("sidebar_hdr")
-        hdr.setStyleSheet(
-            "QWidget#sidebar_hdr {"
-            f"background: {PANEL};"
-            f"border-bottom: 1px solid {BORDER};"
-            "}"
-        )
-        hdr.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-
-        hdr_lo = QHBoxLayout(hdr)
-        hdr_lo.setContentsMargins(14, 12, 14, 12)
+        self._hdr = QWidget()
+        self._hdr.setObjectName("sidebar_hdr")
+        self._hdr.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        hdr_lo = QHBoxLayout(self._hdr)
+        hdr_lo.setContentsMargins(14, 12, 14, 10)
         hdr_lo.setSpacing(10)
 
-        # Transparent alpha-matted SWAMN ocean vortex mark (no white box)
+        # Machined badge holding SWAMN vortex mark
+        logo_wrap = QFrame()
+        logo_wrap.setFixedSize(40, 40)
+        logo_wrap.setStyleSheet(
+            f"background:{LCD_BG};border:1px solid {LCD_BORDER};border-radius:5px;"
+        )
+        self._logo_wrap = logo_wrap
+        lw_lo = QVBoxLayout(logo_wrap)
+        lw_lo.setContentsMargins(3, 3, 3, 3)
         logo_lbl = QLabel()
-        logo_lbl.setFixedSize(44, 44)
-        _px = _load_logo_pixmap(42, 0)
+        _px = _load_logo_pixmap(32, 0)
         if not _px.isNull():
             logo_lbl.setPixmap(_px)
             logo_lbl.setAlignment(Qt.AlignCenter)
-        hdr_lo.addWidget(logo_lbl)
+        lw_lo.addWidget(logo_lbl)
+        hdr_lo.addWidget(logo_wrap)
 
-        # Brand text stack
         txt_col = QVBoxLayout()
         txt_col.setSpacing(1)
         brand = QLabel("SWAMN")
         brand.setObjectName("brand")
         brand.setTextFormat(Qt.PlainText)
-        tag = QLabel("OCEAN GCS  v4.1")
+        tag = QLabel("UNIT: SW-01 // v4.1")
         tag.setObjectName("tagline")
         tag.setTextFormat(Qt.PlainText)
         txt_col.addWidget(brand)
         txt_col.addWidget(tag)
         hdr_lo.addLayout(txt_col)
         hdr_lo.addStretch()
+        lo.addWidget(self._hdr)
 
-        lo.addWidget(hdr)
-
-        # ── Mode indicator ────────────────────────────────────────────────
+        # ── Recessed OLED mode indicator ──────────────────────────────────
         mi_wrap = QWidget()
         mw_lo = QVBoxLayout(mi_wrap)
-        mw_lo.setContentsMargins(12, 10, 12, 6)
+        mw_lo.setContentsMargins(12, 10, 12, 8)
         self.mode_indicator = ModeIndicator()
         mw_lo.addWidget(self.mode_indicator)
         lo.addWidget(mi_wrap)
 
         # ── Nav section label ─────────────────────────────────────────────
-        nav_lbl = QLabel("NAVIGATION")
-        nav_lbl.setObjectName("section")
-        nav_lbl.setStyleSheet(
-            f"padding: 8px 16px 4px 16px; color:{DIM}; font-size:9px; letter-spacing:1.8px;"
-        )
-        lo.addWidget(nav_lbl)
+        self._nav_lbl = QLabel("MODULES")
+        self._nav_lbl.setObjectName("section")
+        lo.addWidget(self._nav_lbl)
 
-        # ── Nav buttons (crisp vector SVG icons, zero emoji clutter) ──────
+        # ── Module keycap nav buttons ─────────────────────────────────────
         nav_container = QWidget()
         nav_lo = QVBoxLayout(nav_container)
-        nav_lo.setContentsMargins(8, 0, 8, 0)
-        nav_lo.setSpacing(2)
+        nav_lo.setContentsMargins(10, 2, 10, 2)
+        nav_lo.setSpacing(4)
         pages = [
-            ("navigation", "Live Command",    0),
-            ("map",        "Path Manager",    1),
-            ("compass",    "Autopilot HUD",   2),
-            ("activity",   "Board Status",    3),
-            ("settings",   "Settings",        4),
-            ("crosshair",  "Live Command AI", 5),
+            ("navigation", "01 / LIVE",      0),
+            ("map",        "02 / PATHS",     1),
+            ("compass",    "03 / AUTOPILOT", 2),
+            ("activity",   "04 / BOARDS",    3),
+            ("settings",   "05 / CONFIG",    4),
+            ("crosshair",  "06 / AI_LOCK",   5),
         ]
         for icon_name, label, idx in pages:
             btn = QPushButton(f"  {label}")
             btn.setObjectName("nav")
-            btn.setMinimumHeight(38)
-            btn.setIcon(_svg_icon(icon_name, ACCENT2 if idx == 0 else DIM, 15))
-            btn.setIconSize(QSize(15, 15))
+            btn.setMinimumHeight(34)
+            btn.setIcon(_svg_icon(icon_name, ACCENT if idx == 0 else INK2, 14))
+            btn.setIconSize(QSize(14, 14))
             btn.setProperty("nav_icon", icon_name)
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             btn.clicked.connect(lambda _=False, i=idx: self.select(i))
@@ -1009,31 +1570,58 @@ class Sidebar(QFrame):
 
         lo.addStretch()
 
+        # ── Perforated speaker grille hardware margin ─────────────────────
+        grille_wrap = QWidget()
+        gw_lo = QVBoxLayout(grille_wrap)
+        gw_lo.setContentsMargins(14, 6, 14, 6)
+        gw_lo.addWidget(SpeakerGrille(20))
+        lo.addWidget(grille_wrap)
+
         # ── Footer info ───────────────────────────────────────────────────
-        foot_widget = QWidget()
-        foot_widget.setObjectName("sidebar_foot")
-        foot_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        foot_widget.setStyleSheet(f"QWidget#sidebar_foot {{ border-top: 1px solid {BORDER}; }}")
-        foot = QVBoxLayout(foot_widget)
-        foot.setContentsMargins(14, 10, 14, 14)
-        foot.setSpacing(3)
-        self.kb_hint = small_label("WASD / Arrows drive  |  Q/Z E/C speed", ACCENT2)
+        self._foot_widget = QWidget()
+        self._foot_widget.setObjectName("sidebar_foot")
+        self._foot_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        foot = QVBoxLayout(self._foot_widget)
+        foot.setContentsMargins(14, 8, 14, 12)
+        foot.setSpacing(2)
+        self.kb_hint = small_label("WASD/ARROWS DRIVE  ·  Q/Z E/C SPD", DIM)
         self.kb_hint.setTextFormat(Qt.PlainText)
         self.kb_hint.setWordWrap(True)
         self.kb_hint.setMinimumWidth(0)
         foot.addWidget(self.kb_hint)
-        lo.addWidget(foot_widget)
+        lo.addWidget(self._foot_widget)
+        self.refresh_theme()
         self.select(0)
 
-    def select(self, idx):
+    def refresh_theme(self):
+        self._hdr.setStyleSheet(
+            f"QWidget#sidebar_hdr {{ background: {PANEL}; border-bottom: 1px solid {BORDER}; }}"
+        )
+        self._logo_wrap.setStyleSheet(
+            f"background:{LCD_BG};border:1px solid {LCD_BORDER};border-radius:5px;"
+        )
+        self._nav_lbl.setStyleSheet(
+            f"padding: 6px 14px 4px 14px; color:{DIM}; font-family:{MONO_FONT}; font-size:9px; font-weight:700; letter-spacing:1.6px;"
+        )
+        self._foot_widget.setStyleSheet(
+            f"QWidget#sidebar_foot {{ border-top: 1px solid {BORDER}; }}"
+        )
+        self.mode_indicator.refresh_theme()
+        self._repolish_buttons()
+
+    def _repolish_buttons(self):
         for i, btn in enumerate(self._buttons):
-            active = (i == idx)
+            active = (i == self._active_idx)
             btn.setProperty("active", str(active).lower())
             icon_name = btn.property("nav_icon")
             if icon_name:
-                btn.setIcon(_svg_icon(icon_name, ACCENT if active else DIM, 15))
+                btn.setIcon(_svg_icon(icon_name, ACCENT if active else INK2, 14))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+
+    def select(self, idx):
+        self._active_idx = idx
+        self._repolish_buttons()
         self.page_changed.emit(idx)
 
 
@@ -1137,8 +1725,12 @@ class SwamnControlCenter(QMainWindow):
         self._pending_map_js    = []
         threading.Thread(target=self._cmd_worker_loop, daemon=True, name="swamn-cmd").start()
 
-        self.setWindowTitle("SWAMN Control Center  v4.1")
+        self.setWindowTitle("SWAMN Control Center  v4.1  ·  UNIT: SW-01")
         self.setAttribute(Qt.WA_StyledBackground, True)
+        apply_theme(self.cfg.get("ui_theme", "light"))
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            app_inst.setStyleSheet(STYLE)
         self.setStyleSheet(STYLE)
         self.resize(1460, 900)
         self.setMinimumSize(1100, 700)
@@ -1166,15 +1758,23 @@ class SwamnControlCenter(QMainWindow):
     #  UI build
     # ─────────────────────────────────────────────────────────────────────────
     def _build_ui(self):
-        central = QWidget(); self.setCentralWidget(central)
+        central = ChassisWidget(corner_ticks=False)
+        self._central_chassis = central
+        self.setCentralWidget(central)
         outer   = QHBoxLayout(central); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
-        main_col = QWidget(); main_lo = QVBoxLayout(main_col)
+        main_col = ChassisWidget(corner_ticks=False)
+        main_lo = QVBoxLayout(main_col)
         main_lo.setContentsMargins(0,0,0,0); main_lo.setSpacing(0)
 
         self.sidebar = Sidebar()
+        self._work_bay = ChassisWidget(corner_ticks=True)
+        wb_lo = QVBoxLayout(self._work_bay)
+        wb_lo.setContentsMargins(8, 8, 8, 8)
+        wb_lo.setSpacing(0)
+
         self.stack   = QStackedWidget()
-        self.stack.setAttribute(Qt.WA_StyledBackground, True)
-        self.stack.setStyleSheet(f"QStackedWidget {{ background: {BG}; }}")
+        self.stack.setAttribute(Qt.WA_StyledBackground, False)
+        self.stack.setStyleSheet("QStackedWidget { background: transparent; }")
         self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         for page in [
             self._page_live(),
@@ -1185,50 +1785,56 @@ class SwamnControlCenter(QMainWindow):
             self._page_live_ai(),
         ]:
             self.stack.addWidget(page)
+        wb_lo.addWidget(self.stack, 1)
 
         main_lo.addWidget(self._build_header_bar())
-        main_lo.addWidget(self.stack, 1)
+        main_lo.addWidget(self._work_bay, 1)
         main_lo.addWidget(self._build_status_bar())
         outer.addWidget(self.sidebar)
         outer.addWidget(main_col, 1)
         self.sidebar.page_changed.connect(self.stack.setCurrentIndex)
         self.stack.setCurrentIndex(0)
 
-    # ── Top Branding & Safety Header Bar ─────────────────────────────────────
+    # ── Top Hardware Titlebar & Safety Strip ─────────────────────────────────
     def _build_header_bar(self):
         hdr = QFrame()
         hdr.setObjectName("header_bar")
-        hdr.setFixedHeight(54)
+        hdr.setFixedHeight(56)
+        self._header_bar = hdr
         lo = QHBoxLayout(hdr)
-        lo.setContentsMargins(16, 6, 16, 6)
-        lo.setSpacing(10)
+        lo.setContentsMargins(14, 6, 14, 6)
+        lo.setSpacing(8)
 
-        # Transparent dark-mode SWAMN banner logo
+        # Machined SWAMN wordmark badge (works cleanly on both cream & dark)
+        badge_wrap = QFrame()
+        badge_wrap.setStyleSheet(
+            f"background:{LCD_BG};border:1px solid {LCD_BORDER};border-radius:5px;"
+        )
+        self._hdr_logo_wrap = badge_wrap
+        bw_lo = QHBoxLayout(badge_wrap)
+        bw_lo.setContentsMargins(8, 3, 8, 3)
+        bw_lo.setSpacing(0)
         banner_lbl = QLabel()
         banner_pix = _load_banner_logo_dark()
         if not banner_pix.isNull():
-            scaled_b = banner_pix.scaled(138, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            scaled_b = banner_pix.scaled(118, 26, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             banner_lbl.setPixmap(scaled_b)
-            banner_lbl.setFixedSize(scaled_b.width() + 4, 30)
-            banner_lbl.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
-        lo.addWidget(banner_lbl)
+            banner_lbl.setFixedSize(scaled_b.width(), 26)
+            banner_lbl.setAlignment(Qt.AlignCenter)
+            badge_wrap.setFixedSize(scaled_b.width() + 18, 34)
+        bw_lo.addWidget(banner_lbl)
+        lo.addWidget(badge_wrap)
 
-        sep = QFrame()
-        sep.setFrameShape(QFrame.VLine)
-        sep.setFixedHeight(22)
-        sep.setStyleSheet(f"color:{BORDER2};background:{BORDER2};max-width:1px;")
-        lo.addWidget(sep)
-
-        sub_lbl = QLabel("AUTONOMOUS WATER CLEANER  ·  GROUND CONTROL")
-        sub_lbl.setStyleSheet(f"color:{DIM};font-size:10px;font-weight:700;letter-spacing:1.4px;")
-        lo.addWidget(sub_lbl)
+        # Interactive 31×7 LED dot-matrix telemetry display (click to cycle modes)
+        self._dot_matrix = DotMatrixDisplay("SWAMN  UNIT:SW-01  LIVE  ")
+        lo.addWidget(self._dot_matrix)
 
         self._hdr_extra_pill = QLabel("")
         self._hdr_extra_pill.setVisible(False)
         self._hdr_extra_pill.setStyleSheet(
-            f"background:rgba(20,200,247,24);color:{ACCENT2};"
-            f"border:1px solid {ACCENT};border-radius:10px;padding:4px 10px;"
-            "font-size:11px;font-weight:700;letter-spacing:0.8px;"
+            f"background:{ACCENT_SOFT};color:{ACCENT2};"
+            f"border:1px solid {ACCENT};border-radius:4px;padding:3px 9px;"
+            f"font-family:{MONO_FONT};font-size:10.5px;font-weight:700;letter-spacing:0.8px;"
         )
         lo.addWidget(self._hdr_extra_pill)
 
@@ -1236,75 +1842,133 @@ class SwamnControlCenter(QMainWindow):
 
         self._hdr_link_btn = QPushButton("LINK: --")
         self._hdr_link_btn.setFixedHeight(30)
+        self._hdr_link_btn.setStyleSheet("padding: 4px 8px 3px 8px; font-size: 10.5px;")
         self._hdr_link_btn.setToolTip("Active Shore<->Boat radio link (click to switch between LoRa and ESP-NOW)")
-        self._hdr_link_btn.setStyleSheet(
-            f"background:{CARD2};color:{DIM};border:1px solid {BORDER2};"
-            "border-radius:10px;padding:4px 11px;font-size:11px;font-weight:700;letter-spacing:0.6px;"
-        )
         self._hdr_link_btn.clicked.connect(self._open_radio_link_dialog)
         lo.addWidget(self._hdr_link_btn)
 
         self._hdr_fs_banner = QLabel("SAFE")
+        self._hdr_fs_banner.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._hdr_fs_banner.setStyleSheet(
-            f"background:rgba(16,185,129,18);color:{SUCCESS};"
-            f"border:1px solid rgba(16,185,129,80);border-radius:10px;padding:4px 11px;"
-            "font-size:11px;font-weight:700;letter-spacing:0.6px;"
+            f"background:rgba(46,155,82,22);color:{SUCCESS};"
+            f"border:1px solid {SUCCESS};border-radius:4px;padding:4px 9px;"
+            f"font-family:{MONO_FONT};font-size:10.5px;font-weight:700;letter-spacing:0.8px;"
         )
         lo.addWidget(self._hdr_fs_banner)
 
-        self._hdr_idle_pill = QLabel("IDLE RTH: --:--")
+        # Recessed OLED/LCD Telemetry Strip for Idle RTH countdown
+        self._hdr_idle_pill = OledTelemetryStrip("IDLE RTH: --:--")
         self._hdr_idle_pill.setToolTip("Time remaining before 5-min no-command Auto-RTH triggers")
-        self._hdr_idle_pill.setStyleSheet(
-            f"background:{CARD2};color:{ACCENT2};border:1px solid {BORDER2};"
-            "border-radius:10px;padding:4px 11px;font-size:11px;font-weight:700;"
-            "font-family:'Cascadia Code','Consolas',monospace;"
-        )
         lo.addWidget(self._hdr_idle_pill)
 
-        self._btn_hdr_ping = QPushButton(" Ping Idle")
+        self._btn_hdr_ping = QPushButton("PING")
         self._btn_hdr_ping.setObjectName("aqua")
-        self._btn_hdr_ping.setIcon(_svg_icon("refresh", ACCENT2, 14))
-        self._btn_hdr_ping.setIconSize(QSize(14, 14))
-        self._btn_hdr_ping.setFixedHeight(32)
+        self._btn_hdr_ping.setFixedHeight(30)
         self._btn_hdr_ping.setToolTip("Reset Idle Auto-RTH countdown timer (/failsafe/ping)")
         self._btn_hdr_ping.clicked.connect(self._ping_idle_timer)
         lo.addWidget(self._btn_hdr_ping)
 
-        self._btn_hdr_fs = QPushButton(" Failsafes")
-        self._btn_hdr_fs.setIcon(_svg_icon("shield", TEXT, 14))
-        self._btn_hdr_fs.setIconSize(QSize(14, 14))
-        self._btn_hdr_fs.setFixedHeight(32)
+        self._btn_hdr_fs = QPushButton("FAILSAFE")
+        self._btn_hdr_fs.setFixedHeight(30)
         self._btn_hdr_fs.setToolTip("Open Failsafe & 5-Min Idle Auto-RTH Settings")
         self._btn_hdr_fs.clicked.connect(self._open_failsafe_dialog)
         lo.addWidget(self._btn_hdr_fs)
 
-        self._btn_hdr_rth = QPushButton(" RTH")
+        self._btn_hdr_rth = QPushButton("RTH")
         self._btn_hdr_rth.setObjectName("warn")
-        self._btn_hdr_rth.setIcon(_svg_icon("home", "#FCD34D", 14))
-        self._btn_hdr_rth.setIconSize(QSize(14, 14))
-        self._btn_hdr_rth.setFixedHeight(32)
+        self._btn_hdr_rth.setFixedHeight(30)
         self._btn_hdr_rth.setToolTip("Trigger Return-to-Home immediately")
         self._btn_hdr_rth.clicked.connect(lambda: self._set_mode(MODE_RTH))
         lo.addWidget(self._btn_hdr_rth)
 
-        self._btn_hdr_fullscreen = QPushButton(" Full Screen")
-        self._btn_hdr_fullscreen.setIcon(_svg_icon("maximize", TEXT, 14))
-        self._btn_hdr_fullscreen.setIconSize(QSize(14, 14))
-        self._btn_hdr_fullscreen.setFixedHeight(32)
+        self._btn_hdr_inspector = QPushButton("SPEC_PANEL")
+        self._btn_hdr_inspector.setFixedHeight(30)
+        self._btn_hdr_inspector.setToolTip("Collapse or expand the right inspector panel")
+        self._btn_hdr_inspector.clicked.connect(self._toggle_inspector)
+        lo.addWidget(self._btn_hdr_inspector)
+
+        self._btn_hdr_theme = QPushButton("TX-6" if CURRENT_THEME == "light" else "CREAM")
+        self._btn_hdr_theme.setFixedHeight(30)
+        self._btn_hdr_theme.setToolTip("Toggle Matte Stone Cream / TX-6 Charcoal theme")
+        self._btn_hdr_theme.clicked.connect(self._toggle_theme)
+        lo.addWidget(self._btn_hdr_theme)
+
+        self._btn_hdr_fullscreen = QPushButton("FULL")
+        self._btn_hdr_fullscreen.setFixedHeight(30)
         self._btn_hdr_fullscreen.setToolTip("Toggle Full Screen Mode (F11 / Esc to exit)")
         self._btn_hdr_fullscreen.clicked.connect(self._toggle_fullscreen)
         lo.addWidget(self._btn_hdr_fullscreen)
+        self._inspector_open = True
         return hdr
+
+    def _toggle_inspector(self):
+        if hasattr(self, "_live_inspector") and self._live_inspector is not None:
+            self._inspector_open = not getattr(self, "_inspector_open", True)
+            self._live_inspector.setVisible(self._inspector_open)
+            self._btn_hdr_inspector.setObjectName("" if self._inspector_open else "aqua")
+            self._btn_hdr_inspector.style().unpolish(self._btn_hdr_inspector)
+            self._btn_hdr_inspector.style().polish(self._btn_hdr_inspector)
+
+    def _toggle_theme(self):
+        new_theme = "dark" if CURRENT_THEME == "light" else "light"
+        apply_theme(new_theme)
+        self.cfg["ui_theme"] = new_theme
+        save_config(self.cfg)
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            app_inst.setStyleSheet(STYLE)
+        self.setStyleSheet(STYLE)
+        if hasattr(self, "sidebar"):
+            self.sidebar.refresh_theme()
+        if hasattr(self, "_hdr_logo_wrap"):
+            self._hdr_logo_wrap.setStyleSheet(
+                f"background:{LCD_BG};border:1px solid {LCD_BORDER};border-radius:5px;"
+            )
+        if hasattr(self, "_btn_hdr_theme"):
+            self._btn_hdr_theme.setText("TX-6" if new_theme == "light" else "CREAM")
+        if hasattr(self, "_status_bar"):
+            self._status_bar.setStyleSheet(
+                f"QFrame#status_bar {{ background: {PANEL}; border-top: 1px solid {BORDER}; }}"
+            )
+        for name, (dot, state, ip) in getattr(self, "_status_bar_widgets", {}).items():
+            state.setStyleSheet(f"color:{INK2};font-family:{MONO_FONT};font-size:10px;")
+            ip.setStyleSheet(f"color:{DIM};font-family:{MONO_FONT};font-size:9.5px;")
+            dot.update()
+        for lbl in getattr(self, "_status_bar_labels", []):
+            lbl.setStyleSheet(f"color:{TEXT};font-family:{MONO_FONT};font-weight:700;font-size:10px;letter-spacing:0.8px;")
+        if hasattr(self, "_live_hud_spd"):
+            self._live_hud_spd.setStyleSheet(f"color:{TEXT};font-family:{MONO_FONT};font-size:11px;font-weight:700;")
+        if hasattr(self, "home_lbl"):
+            self.home_lbl.setStyleSheet(f"color:{TEXT};font-size:11px;")
+        for mc in self.findChildren(MetricCard):
+            if mc._val_color:
+                mc._val.setStyleSheet(f"color:{mc._val_color};font-family:{MONO_FONT};font-size:17px;font-weight:700;")
+            else:
+                mc._val.setStyleSheet(f"color:{TEXT};font-family:{MONO_FONT};font-size:17px;font-weight:700;")
+            mc.update()
+        if hasattr(self, "_mode_bar"):
+            self._mode_bar.setStyleSheet(
+                f"color:{ACCENT};font-family:{MONO_FONT};font-size:10.5px;font-weight:700;letter-spacing:1.2px;"
+            )
+        if hasattr(self, "_clock"):
+            self._clock.setStyleSheet(f"color:{INK2};font-family:{MONO_FONT};font-size:10.5px;")
+        if hasattr(self, "_dot_matrix"):
+            self._dot_matrix.update()
+        if hasattr(self, "_hdr_idle_pill"):
+            self._hdr_idle_pill.update()
+        self.update()
+        for w in self.findChildren(ChassisWidget):
+            w.update()
+        for w in self.findChildren(SpeakerGrille):
+            w.update()
 
     def _toggle_fullscreen(self):
         if self.isFullScreen():
             self.showNormal()
-            self._btn_hdr_fullscreen.setText(" Full Screen")
-            self._btn_hdr_fullscreen.setIcon(_svg_icon("maximize", TEXT, 14))
+            self._btn_hdr_fullscreen.setText("FULL")
         else:
             self.showFullScreen()
-            self._btn_hdr_fullscreen.setText(" Exit Full")
-            self._btn_hdr_fullscreen.setIcon(_svg_icon("minimize", TEXT, 14))
+            self._btn_hdr_fullscreen.setText("EXIT")
 
     def _map_js(self, js: str, active_only: bool = False):
         """Run a map JS command on the Map tab and/or Live Command tactical map."""
@@ -1334,7 +1998,7 @@ class SwamnControlCenter(QMainWindow):
         else:
             self._log("No GPS fix or Home position yet to center map.", WARN)
 
-    # ── Status bar ───────────────────────────────────────────────────────────
+    # ── Status bar (Hardware LED Strip) ──────────────────────────────────────
     def _build_status_bar(self):
         bar = QFrame()
         bar.setObjectName("status_bar")
@@ -1344,36 +2008,41 @@ class SwamnControlCenter(QMainWindow):
             f"border-top: 1px solid {BORDER};"
             "}"
         )
-        bar.setFixedHeight(40)
+        bar.setFixedHeight(36)
+        self._status_bar = bar
         lo = QHBoxLayout(bar)
-        lo.setContentsMargins(18, 0, 18, 0)
-        lo.setSpacing(24)
+        lo.setContentsMargins(16, 0, 16, 0)
+        lo.setSpacing(18)
         self._status_bar_widgets: dict = {}
-        for name, short in [
-            ("Motor Controller",  "Motor"),
-            ("Servo / Net Winch", "Net"),
-            ("GPS + Compass",     "GPS"),
-            ("Camera Control",    "Camera"),
-            ("WiFi Access Point", "AP"),
-        ]:
+        self._status_bar_labels: list = []
+        for idx, (name, short) in enumerate([
+            ("Motor Controller",  "CH.01 MOT"),
+            ("Servo / Net Winch", "CH.02 NET"),
+            ("GPS + Compass",     "CH.03 GPS"),
+            ("Camera Control",    "CH.04 CAM"),
+            ("WiFi Access Point", "CH.05 AP"),
+        ]):
             dot   = StatusDot()
             lbl   = QLabel(short)
-            lbl.setStyleSheet(f"color:{TEXT};font-weight:700;font-size:11px;letter-spacing:1px;")
-            state = QLabel("offline")
-            state.setStyleSheet(f"color:{DIM};font-size:11px;")
+            lbl.setStyleSheet(f"color:{TEXT};font-family:{MONO_FONT};font-weight:700;font-size:10px;letter-spacing:0.8px;")
+            self._status_bar_labels.append(lbl)
+            state = QLabel("OFF")
+            state.setStyleSheet(f"color:{INK2};font-family:{MONO_FONT};font-size:10px;")
             ip    = QLabel("")
-            ip.setStyleSheet(f"color:{DIM};font-size:10px;")
-            row   = QHBoxLayout(); row.setSpacing(6)
+            ip.setStyleSheet(f"color:{DIM};font-family:{MONO_FONT};font-size:9.5px;")
+            row   = QHBoxLayout(); row.setSpacing(5)
             for w in [dot, lbl, state, ip]:
                 row.addWidget(w)
             lo.addLayout(row)
             self._status_bar_widgets[name] = (dot, state, ip)
         lo.addStretch()
         self._mode_bar = QLabel("MODE: MANUAL")
-        self._mode_bar.setStyleSheet(f"color:{ACCENT};font-size:11px;font-weight:800;letter-spacing:1px;")
+        self._mode_bar.setStyleSheet(
+            f"color:{ACCENT};font-family:{MONO_FONT};font-size:10.5px;font-weight:700;letter-spacing:1.2px;"
+        )
         lo.addWidget(self._mode_bar)
         self._clock = QLabel(datetime.now().strftime("%H:%M:%S"))
-        self._clock.setStyleSheet(f"color:{DIM};font-size:11px;font-family:monospace;")
+        self._clock.setStyleSheet(f"color:{INK2};font-family:{MONO_FONT};font-size:10.5px;")
         lo.addWidget(self._clock)
         self._clock_timer = QTimer(self)
         self._clock_timer.timeout.connect(lambda: self._clock.setText(datetime.now().strftime("%H:%M:%S")))
@@ -1464,27 +2133,27 @@ class SwamnControlCenter(QMainWindow):
             set_home_cb=self._set_home_from_map,
             parent=self.live_map_view,
         )
-        self.live_map_page.setBackgroundColor(QColor("#0B0D12"))
+        self.live_map_page.setBackgroundColor(QColor("#1B1E1A"))
         self.live_map_view.setPage(self.live_map_page)
         self.live_map_view.setHtml(self._generate_map_html())
         live_map_lo.addWidget(self.live_map_view, 1)
         left_col.addWidget(live_map_card, 1)
 
         # Quick Boat Commands & Steering Trim card
-        cmd_card, cmd_lo = card("Quick Boat Commands & Trim  (Motor Controller)")
+        cmd_card, cmd_lo = card("01 / Quick Commands & Trim")
         trim_row = QHBoxLayout(); trim_row.setSpacing(6)
-        trim_row.addWidget(small_label("Trim:", TEXT))
+        trim_row.addWidget(small_label("Trim:"))
         self._trim_slider = QSlider(Qt.Horizontal)
         self._trim_slider.setRange(-20, 20)
         self._trim_slider.setValue(0)
         self._trim_slider.setToolTip("Differential steering trim (-20 Left .. +20 Right)")
         self._trim_val_lbl = QLabel("0 (Bal)")
-        self._trim_val_lbl.setStyleSheet(f"color:{ACCENT2};font-weight:700;min-width:64px;")
+        self._trim_val_lbl.setStyleSheet(f"color:{ACCENT2};font-weight:700;min-width:52px;")
         self._trim_slider.valueChanged.connect(self._on_trim_slider_changed)
         self._trim_slider.sliderReleased.connect(self._send_trim_from_slider)
-        b_trim_zero = QPushButton("Zero"); b_trim_zero.setFixedWidth(52); b_trim_zero.setStyleSheet("padding:5px 8px;")
+        b_trim_zero = QPushButton("0"); b_trim_zero.setFixedWidth(36); b_trim_zero.setStyleSheet("padding:4px 4px;")
         b_trim_zero.clicked.connect(lambda: self._apply_trim(0))
-        b_trim_set = QPushButton("Apply"); b_trim_set.setObjectName("aqua"); b_trim_set.setFixedWidth(56); b_trim_set.setStyleSheet("padding:5px 8px;")
+        b_trim_set = QPushButton("Set"); b_trim_set.setObjectName("aqua"); b_trim_set.setFixedWidth(48); b_trim_set.setStyleSheet("padding:4px 6px;")
         b_trim_set.clicked.connect(self._send_trim_from_slider)
         trim_row.addWidget(self._trim_slider, 1)
         trim_row.addWidget(self._trim_val_lbl)
@@ -1562,30 +2231,30 @@ class SwamnControlCenter(QMainWindow):
         self.speed_slider = self.speed_slider_left
 
         # Return to Home & 5-Min Idle Failsafe Center
-        rc_card, rc_layout = card("Home, Failsafe & 5-Min Idle RTH  (Motor Controller)")
+        rc_card, rc_layout = card("02 / Home & Failsafe RTH")
         rc_layout.addWidget(small_label(
             "Auto-RTH engages after idle timeout (default 5 min), link loss (60s), or geofence breach.", DIM))
 
-        home_row = QHBoxLayout(); home_row.setSpacing(6)
-        b_set_home = QPushButton(" Set Home")
+        home_row = QHBoxLayout(); home_row.setSpacing(5)
+        b_set_home = QPushButton("Home")
         b_set_home.setObjectName("primary")
-        b_set_home.setIcon(_svg_icon("pin", "#FFFFFF", 13))
-        b_set_home.setIconSize(QSize(13, 13))
-        b_set_home.setStyleSheet("padding:6px 8px;")
+        b_set_home.setIcon(_svg_icon("pin", "#FFFFFF", 12))
+        b_set_home.setIconSize(QSize(12, 12))
+        b_set_home.setStyleSheet("padding:5px 6px;")
         b_set_home.clicked.connect(self._set_home_here)
 
-        b_trigger_rth = QPushButton(" RTH")
+        b_trigger_rth = QPushButton("RTH")
         b_trigger_rth.setObjectName("warn")
-        b_trigger_rth.setIcon(_svg_icon("home", "#FCD34D", 13))
-        b_trigger_rth.setIconSize(QSize(13, 13))
-        b_trigger_rth.setStyleSheet("padding:6px 8px;")
+        b_trigger_rth.setIcon(_svg_icon("home", "#E08A0D", 12))
+        b_trigger_rth.setIconSize(QSize(12, 12))
+        b_trigger_rth.setStyleSheet("padding:5px 6px;")
         b_trigger_rth.clicked.connect(lambda: self._set_mode(MODE_RTH))
 
-        b_cancel_rth = QPushButton(" Cancel")
+        b_cancel_rth = QPushButton("Cancel")
         b_cancel_rth.setObjectName("danger")
-        b_cancel_rth.setIcon(_svg_icon("x", "#FCA5A5", 13))
-        b_cancel_rth.setIconSize(QSize(13, 13))
-        b_cancel_rth.setStyleSheet("padding:6px 8px;")
+        b_cancel_rth.setIcon(_svg_icon("x", "#D63A2E", 12))
+        b_cancel_rth.setIconSize(QSize(12, 12))
+        b_cancel_rth.setStyleSheet("padding:5px 6px;")
         b_cancel_rth.clicked.connect(lambda: self.signals.request_set_mode.emit(MODE_MANUAL))
 
         home_row.addWidget(b_set_home, 1)
@@ -1682,9 +2351,10 @@ class SwamnControlCenter(QMainWindow):
             f"QScrollBar::handle:vertical {{ background:{BORDER2}; border-radius:3px; min-height:20px; }}"
             f"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}"
         )
-        right_scroll.setMinimumWidth(420)
-        right_scroll.setMaximumWidth(470)
-        main.addWidget(right_scroll, 1)
+        right_scroll.setMinimumWidth(450)
+        right_scroll.setMaximumWidth(520)
+        self._live_inspector = right_scroll
+        main.addWidget(right_scroll, 2)
         lo.addLayout(main, 1)
 
         # Log
@@ -1824,7 +2494,7 @@ class SwamnControlCenter(QMainWindow):
             set_home_cb=self._set_home_from_map,
             parent=self.map_view
         )
-        self.map_page.setBackgroundColor(QColor("#0B0D12"))
+        self.map_page.setBackgroundColor(QColor("#1B1E1A"))
         self.map_view.setPage(self.map_page)
         self.map_view.setHtml(self._generate_map_html())
 
@@ -2834,14 +3504,10 @@ if (demoStopBtn) {{
             if self._last_fs_ui.get("pill_txt") != pill_txt:
                 self._hdr_idle_pill.setText(pill_txt)
                 self._last_fs_ui["pill_txt"] = pill_txt
-            pill_style_key = (pill_fg, pill_bg, pill_bd)
-            if self._last_fs_ui.get("pill_style") != pill_style_key:
-                self._hdr_idle_pill.setStyleSheet(
-                    f"background:{pill_bg};color:{pill_fg};border:1px solid {pill_bd};"
-                    "border-radius:10px;padding:4px 11px;font-size:11px;font-weight:700;"
-                    "font-family:'Cascadia Code','Consolas',monospace;"
-                )
-                self._last_fs_ui["pill_style"] = pill_style_key
+            if rem_s is not None and idle_lim > 0:
+                self._hdr_idle_pill.set_level(max(0.0, min(1.0, rem_s / float(idle_lim))))
+            else:
+                self._hdr_idle_pill.set_level(0.0)
 
         # Failsafe reason banner
         has_fs = fs_reason not in ("", "none")
@@ -2852,9 +3518,9 @@ if (demoStopBtn) {{
                 if self._last_fs_ui.get("banner") != banner_key:
                     self._hdr_fs_banner.setText(f"FAILSAFE: {reason_label}")
                     self._hdr_fs_banner.setStyleSheet(
-                        f"background:rgba(239,68,68,48);color:#FFFFFF;"
-                        f"border:1px solid {DANGER};border-radius:10px;padding:4px 11px;"
-                        "font-size:11px;font-weight:800;letter-spacing:0.6px;"
+                        f"background:rgba(214,58,46,28);color:{DANGER};"
+                        f"border:1px solid {DANGER};border-radius:4px;padding:4px 9px;"
+                        f"font-family:{MONO_FONT};font-size:10px;font-weight:800;letter-spacing:0.8px;"
                     )
                     self._last_fs_ui["banner"] = banner_key
             elif self._fs_state.get("geofence_active"):
@@ -2862,9 +3528,9 @@ if (demoStopBtn) {{
                 if self._last_fs_ui.get("banner") != banner_key:
                     self._hdr_fs_banner.setText("GEOFENCE ARMED")
                     self._hdr_fs_banner.setStyleSheet(
-                        f"background:rgba(20,200,247,24);color:{ACCENT2};"
-                        f"border:1px solid {ACCENT};border-radius:10px;padding:4px 11px;"
-                        "font-size:11px;font-weight:700;letter-spacing:0.6px;"
+                        f"background:{ACCENT_SOFT};color:{ACCENT2};"
+                        f"border:1px solid {ACCENT};border-radius:4px;padding:4px 9px;"
+                        f"font-family:{MONO_FONT};font-size:10px;font-weight:700;letter-spacing:0.8px;"
                     )
                     self._last_fs_ui["banner"] = banner_key
             else:
@@ -2872,9 +3538,9 @@ if (demoStopBtn) {{
                 if self._last_fs_ui.get("banner") != banner_key:
                     self._hdr_fs_banner.setText("SAFE")
                     self._hdr_fs_banner.setStyleSheet(
-                        f"background:rgba(16,185,129,18);color:{SUCCESS};"
-                        f"border:1px solid rgba(16,185,129,80);border-radius:10px;padding:4px 11px;"
-                        "font-size:11px;font-weight:700;letter-spacing:0.6px;"
+                        f"background:rgba(46,155,82,22);color:{SUCCESS};"
+                        f"border:1px solid {SUCCESS};border-radius:4px;padding:4px 9px;"
+                        f"font-family:{MONO_FONT};font-size:10px;font-weight:700;letter-spacing:0.8px;"
                     )
                     self._last_fs_ui["banner"] = banner_key
 
@@ -3051,13 +3717,14 @@ if (demoStopBtn) {{
     def _update_radio_link_ui(self, link_mode: str, link_ok: bool = True):
         is_lora = (link_mode == "LORA")
         fg = ACCENT2 if is_lora else SUCCESS
-        bg = "rgba(0,122,217,32)" if is_lora else "rgba(16,185,129,24)"
+        bg = ACCENT_SOFT if is_lora else "rgba(46,155,82,22)"
         bd = ACCENT if is_lora else SUCCESS
+        lip = ACCENT_LIP if is_lora else "#1E6B37"
         if hasattr(self, "_hdr_link_btn"):
             self._hdr_link_btn.setText(f"LINK: {link_mode}")
             self._hdr_link_btn.setStyleSheet(
-                f"background:{bg};color:{fg};border:1px solid {bd};"
-                "border-radius:10px;padding:4px 11px;font-size:11px;font-weight:700;letter-spacing:0.6px;"
+                f"background:{bg};color:{fg};border:1px solid {bd};border-bottom:3px solid {lip};"
+                f"border-radius:5px;padding:4px 10px;font-family:{MONO_FONT};font-size:10px;font-weight:700;letter-spacing:0.6px;"
             )
         if hasattr(self, "_settings_link_lbl"):
             state_txt = "connected" if link_ok else "waiting for boat"
@@ -6313,21 +6980,21 @@ class SwamnSplashScreen(QWidget):
         card_path = QPainterPath()
         card_path.addRoundedRect(card_rect, 22, 22)
 
-        # True dark obsidian gradient backdrop
+        # Recessed hardware OLED splash backdrop
         bg_grad = QLinearGradient(card_rect.topLeft(), card_rect.bottomRight())
-        bg_grad.setColorAt(0.0, QColor("#090A0E"))
-        bg_grad.setColorAt(0.55, QColor("#0F1117"))
-        bg_grad.setColorAt(1.0, QColor("#141720"))
+        bg_grad.setColorAt(0.0, QColor("#141412"))
+        bg_grad.setColorAt(0.55, QColor("#1B1E1A"))
+        bg_grad.setColorAt(1.0, QColor("#242421"))
         p.fillPath(card_path, bg_grad)
 
         p.save()
         p.setClipPath(card_path)
 
-        # Ambient radial aqua glow behind logo
+        # Ambient radial signal-orange & phosphor glow behind logo
         glow = QRadialGradient(QPointF(w / 2.0, h * 0.40), 230)
-        glow.setColorAt(0.0, QColor(20, 200, 247, 46))
-        glow.setColorAt(0.5, QColor(0, 122, 217, 20))
-        glow.setColorAt(1.0, QColor(6, 13, 23, 0))
+        glow.setColorAt(0.0, QColor(242, 84, 27, 46))
+        glow.setColorAt(0.5, QColor(183, 211, 168, 22))
+        glow.setColorAt(1.0, QColor(20, 20, 18, 0))
         p.fillRect(card_rect, glow)
 
         # Expanding sonar / water ripples
@@ -6403,19 +7070,19 @@ class SwamnSplashScreen(QWidget):
             fill_path = QPainterPath()
             fill_path.addRoundedRect(fill_rect, 2.5, 2.5)
             bar_grad = QLinearGradient(fill_rect.topLeft(), fill_rect.topRight())
-            bar_grad.setColorAt(0.0, QColor("#013A8A"))
-            bar_grad.setColorAt(0.55, QColor("#007AD9"))
-            bar_grad.setColorAt(1.0, QColor("#14C8F7"))
+            bar_grad.setColorAt(0.0, QColor("#B53609"))
+            bar_grad.setColorAt(0.55, QColor("#F2541B"))
+            bar_grad.setColorAt(1.0, QColor("#FF652C"))
             p.fillPath(fill_path, bar_grad)
 
         p.restore()
 
-        # Subtle rotating conic-gradient aqua border accent
+        # Subtle rotating signal-orange machined rim accent
         conic = QConicalGradient(QPointF(w / 2.0, h / 2.0), -t * 540.0)
-        conic.setColorAt(0.0, QColor(20, 200, 247, 210))
-        conic.setColorAt(0.18, QColor(0, 122, 217, 130))
-        conic.setColorAt(0.45, QColor(26, 46, 75, 130))
-        conic.setColorAt(1.0, QColor(20, 200, 247, 210))
+        conic.setColorAt(0.0, QColor(242, 84, 27, 210))
+        conic.setColorAt(0.18, QColor(183, 211, 168, 120))
+        conic.setColorAt(0.45, QColor(51, 55, 49, 130))
+        conic.setColorAt(1.0, QColor(242, 84, 27, 210))
         p.setPen(QPen(QBrush(conic), 1.8))
         p.setBrush(Qt.NoBrush)
         p.drawPath(card_path)
@@ -6432,6 +7099,8 @@ def main():
 
     app = QApplication(sys.argv)
     app.setApplicationName("SWAMN Control Center")
+    _boot_cfg = load_config()
+    apply_theme(_boot_cfg.get("ui_theme", "light"))
     app.setStyleSheet(STYLE)
     icon_pix = _load_logo_pixmap(64, 0)
     if not icon_pix.isNull():
